@@ -31,8 +31,10 @@ from app.benchmarks.router import router as benchmarks_router
 from app.config import get_settings
 from app.database import check_database_health, engine, init_db
 from app.identity.router import router as auth_router
+from app.integrations.router import router as integrations_router
 from app.knowledge.router import router as knowledge_router
 from app.routing.router import router as routing_router
+from app.security_lab.router import router as security_lab_router
 from app.tools.router import router as tools_router
 
 # ─── Logging setup ───────────────────────────────────────────────────────────
@@ -64,7 +66,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.warning("Auto schema init notice: %s", e)
 
     if settings.strict_offline:
-        logger.warning("STRICT_OFFLINE mode is ENABLED. All external network access is blocked.")
+        logger.warning(
+            "STRICT_OFFLINE is set, but this setting does not install an application-wide or host egress policy. "
+            "Do not rely on it for network isolation; enforce and verify controls outside the application."
+        )
 
     logger.info("Startup complete.")
     yield
@@ -136,6 +141,8 @@ def create_app() -> FastAPI:
     app.include_router(agent_router, prefix="/api/v1")
     app.include_router(artifacts_router, prefix="/api/v1")
     app.include_router(benchmarks_router, prefix="/api/v1")
+    app.include_router(integrations_router, prefix="/api/v1")
+    app.include_router(security_lab_router, prefix="/api/v1")
 
 
 
@@ -152,13 +159,27 @@ def create_app() -> FastAPI:
     async def ready() -> Response:
         """
         Readiness probe. Returns 200 only if the database is reachable.
-        Returns 503 if the DB is down.
+        Returns 503 if the DB is down. Also probes local Ollama status.
         """
         db_ok = await check_database_health()
+        ollama_ok = False
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=1.0) as client:
+                res = await client.get(f"{get_settings().ollama_base_url}/api/tags")
+                ollama_ok = (res.status_code == 200)
+        except Exception:
+            ollama_ok = False
+
+        status_data = {
+            "status": "ready" if db_ok else "not_ready",
+            "database": "ok" if db_ok else "unreachable",
+            "ollama": "ok" if ollama_ok else "unreachable",
+        }
         if db_ok:
-            return JSONResponse({"status": "ready", "database": "ok"})
+            return JSONResponse(status_data)
         return JSONResponse(
-            {"status": "not_ready", "database": "unreachable"},
+            status_data,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 

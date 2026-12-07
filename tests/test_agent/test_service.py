@@ -15,6 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_agent.test_graph import MockDirectProvider, MockMathToolProvider
 
 
+def test_langgraph_recursion_limit_respects_iteration_bound() -> None:
+    from app.agent.service import _recursion_limit
+
+    assert _recursion_limit(1) == 8
+    assert _recursion_limit(8) == 22
+    assert _recursion_limit(15) == 36
+
+
 @pytest.mark.asyncio
 async def test_agent_service_run_direct(db_session: AsyncSession, test_user: User):
     """Verifies AgentService.run produces valid AgentRunResponse and audit event."""
@@ -200,7 +208,8 @@ async def test_agent_service_sanitizes_fabricated_citation_from_empty_rag(
     )
 
     class StubGraph:
-        async def ainvoke(self, state):
+        async def ainvoke(self, state, config=None):
+            assert config == {"recursion_limit": 22}
             return {
                 **state,
                 "status": "completed",
@@ -244,7 +253,8 @@ async def test_agent_service_uses_verified_excerpt_when_model_citation_fails(tes
     from app.routing.schemas import RouteDecision
 
     class StubGraph:
-        async def ainvoke(self, state):
+        async def ainvoke(self, state, config=None):
+            assert config == {"recursion_limit": 22}
             return {
                 **state,
                 "status": "completed",

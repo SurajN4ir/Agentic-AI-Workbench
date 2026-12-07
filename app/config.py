@@ -51,6 +51,20 @@ class Settings(BaseSettings):
     # ─── Ollama ──────────────────────────────────────────────────
     ollama_base_url: str = "http://127.0.0.1:11434"
 
+    # ─── Optional local-first integrations ───────────────────────
+    document_parser_backend: Literal["native", "docling"] = "native"
+    docling_artifacts_path: str | None = None
+    ocr_engine: Literal["tesseract", "vision", "paddleocr"] = "tesseract"
+    # Use locally provisioned assets when present; OCR_ENGINE remains opt-in.
+    paddleocr_detection_model_dir: str | None = "workspace/models/paddleocr/PP-OCRv5_mobile_det_infer"
+    paddleocr_recognition_model_dir: str | None = "workspace/models/paddleocr/en_PP-OCRv5_mobile_rec_infer"
+    qdrant_enabled: bool = False
+    qdrant_mode: Literal["local", "server"] = "local"
+    qdrant_path: str = "workspace/qdrant"
+    qdrant_url: str = "http://127.0.0.1:6333"
+    qdrant_collection: str = "workbench_chunks"
+    garak_python_executable: str | None = None
+
     # ─── Strict-offline mode ─────────────────────────────────────
     strict_offline: bool = False
 

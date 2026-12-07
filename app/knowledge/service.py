@@ -94,6 +94,56 @@ class KnowledgeService:
         self.provider = provider or get_default_provider()
         self.embedding_model = get_model_for_role("embedding", default="all-minilm:l6-v2")
 
+    async def _mirror_document_to_qdrant(self, db: AsyncSession, document: KnowledgeDocument) -> None:
+        """Idempotently reconcile one SQL document's existing vectors to optional Qdrant."""
+        from app.config import get_settings
+
+        if not get_settings().qdrant_enabled:
+            return
+        chunks = list(
+            (
+                await db.execute(select(DocumentChunk).where(DocumentChunk.document_id == document.id))
+            ).scalars().all()
+        )
+        if not chunks:
+            return
+        from app.knowledge.qdrant_index import get_qdrant_index
+
+        try:
+            get_qdrant_index().upsert(
+                [
+                    (
+                        chunk.id,
+                        list(chunk.embedding),
+                        {
+                            "document_id": str(document.id),
+                            "collection_id": document.collection_id,
+                            "chunk_index": chunk.chunk_index,
+                        },
+                    )
+                    for chunk in chunks
+                ]
+            )
+        except Exception as exc:
+            logger.exception("Qdrant mirror update failed for SQL document %s", document.id)
+            raise RuntimeError(
+                f"Document {document.id} is saved in SQL but Qdrant indexing failed; retry ingestion to reconcile vectors: {exc}"
+            ) from exc
+
+    def _reassign_qdrant_collection(self, old_name: str, new_name: str) -> None:
+        from app.config import get_settings
+
+        if not get_settings().qdrant_enabled:
+            return
+        from app.knowledge.qdrant_index import get_qdrant_index
+
+        try:
+            get_qdrant_index().reassign_collection(old_name, new_name)
+        except Exception as exc:
+            raise RuntimeError(
+                f"SQL collection metadata changed from '{old_name}' to '{new_name}', but Qdrant payload reconciliation failed: {exc}"
+            ) from exc
+
     async def ingest_file(
         self,
         db: AsyncSession,
@@ -114,6 +164,7 @@ class KnowledgeService:
         )
         existing = (await db.execute(stmt)).scalars().first()
         if existing is not None:
+            await self._mirror_document_to_qdrant(db, existing)
             logger.info(
                 "Document '%s' already ingested (hash: %s...); returning existing record.", filename, file_hash[:8]
             )
@@ -188,6 +239,8 @@ class KnowledgeService:
 
         await db.commit()
         await db.refresh(doc)
+        if embeddings:
+            await self._mirror_document_to_qdrant(db, doc)
         logger.info(
             "Ingested '%s': %d chunks saved with %d-dim embeddings.",
             filename,
@@ -252,6 +305,22 @@ class KnowledgeService:
 
         # 2. Dense ranking
         dense_ranked = sorted(enumerate(chunk_dense_scores), key=lambda x: x[1][0], reverse=True)
+        from app.config import get_settings
+
+        settings = get_settings()
+        if settings.qdrant_enabled:
+            from app.knowledge.qdrant_index import get_qdrant_index
+
+            qdrant_ranked = get_qdrant_index().search(
+                embed_res.embeddings[0], limit=max(top_k * 8, 50), collection_id=collection_id
+            )
+            qdrant_ranks = {point_id: rank for rank, (point_id, _score) in enumerate(qdrant_ranked)}
+            dense_ranked.sort(
+                key=lambda item: (
+                    item[1][1].id not in qdrant_ranks,
+                    qdrant_ranks.get(item[1][1].id, len(qdrant_ranks) + item[0]),
+                )
+            )
         dense_ranks = {orig_idx: rank for rank, (orig_idx, _) in enumerate(dense_ranked)}
 
         # 3. Sparse lexical BM25 ranking
@@ -330,6 +399,18 @@ class KnowledgeService:
         doc = await self.get_document(db, doc_id)
         if not doc:
             return False
+
+        from app.config import get_settings
+
+        if get_settings().qdrant_enabled:
+            from app.knowledge.qdrant_index import get_qdrant_index
+
+            chunk_ids = list(
+                (
+                    await db.execute(select(DocumentChunk.id).where(DocumentChunk.document_id == doc_id))
+                ).scalars().all()
+            )
+            get_qdrant_index().delete(chunk_ids)
 
         # Attempt to clean up stored source file
         if doc.source_path:
@@ -483,6 +564,8 @@ class KnowledgeService:
         coll.updated_at = datetime.now(UTC)
         await db.commit()
         await db.refresh(coll)
+        if new_name and new_name.strip() != name_clean:
+            self._reassign_qdrant_collection(name_clean, target_name)
         return coll
 
     async def delete_collection(
@@ -523,6 +606,8 @@ class KnowledgeService:
         stmt_del = delete(KnowledgeCollection).where(KnowledgeCollection.name == name_clean)
         await db.execute(stmt_del)
         await db.commit()
+        if docs and reassign_to:
+            self._reassign_qdrant_collection(name_clean, reassign_to.strip())
 
     async def reassign_document(
         self,
@@ -544,6 +629,22 @@ class KnowledgeService:
         doc.updated_at = datetime.now(UTC)
         await db.commit()
         await db.refresh(doc)
+        from app.config import get_settings
+
+        if get_settings().qdrant_enabled:
+            chunks = list(
+                (
+                    await db.execute(select(DocumentChunk.id).where(DocumentChunk.document_id == doc.id))
+                ).scalars().all()
+            )
+            from app.knowledge.qdrant_index import get_qdrant_index
+
+            try:
+                get_qdrant_index().reassign_document(chunks, target)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Document {doc.id} was reassigned in SQL but Qdrant payload reconciliation failed: {exc}"
+                ) from exc
         return doc
 
     # ─── Chunk Inspection ───────────────────────────────────────────────────

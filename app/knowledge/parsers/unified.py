@@ -38,6 +38,7 @@ class UnifiedDocumentParser:
         self.spreadsheet_parser = SpreadsheetParser()
         self.image_parser = ImageParser()
         self.text_parser = TextParser()
+        self.docling_parser: BaseDocumentParser | None = None
 
     def parse(self, file_path: Path) -> tuple[str, list[DocumentSection]]:
         """Parses a document file.
@@ -52,7 +53,16 @@ class UnifiedDocumentParser:
         ext = file_path.suffix.lower()
 
         parser: BaseDocumentParser
-        if ext == ".pdf":
+        from app.config import get_settings
+
+        settings = get_settings()
+        if settings.document_parser_backend == "docling" and ext in {".pdf", ".docx"}:
+            if self.docling_parser is None:
+                from app.knowledge.parsers.docling_parser import DoclingParser
+
+                self.docling_parser = DoclingParser()
+            parser = self.docling_parser
+        elif ext == ".pdf":
             parser = self.pdf_parser
         elif ext in {".docx", ".doc"}:
             parser = self.docx_parser

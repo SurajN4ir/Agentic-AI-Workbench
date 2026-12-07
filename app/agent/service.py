@@ -27,6 +27,11 @@ from app.tools.registry import ToolRegistry, get_tool_registry
 logger = logging.getLogger("sovereign.agent.service")
 
 
+def _recursion_limit(max_iterations: int) -> int:
+    """Bound LangGraph scheduler steps for the request's capped ReAct loop."""
+    return min(64, max(8, max_iterations * 2 + 6))
+
+
 class AgentService:
     """Orchestrates agent execution, state persistence, and event streaming."""
 
@@ -80,7 +85,13 @@ class AgentService:
         }
 
         try:
-            final_state = await graph.ainvoke(initial_state)
+            # Each bounded tool cycle visits a reasoning node and a tool/retry
+            # node; leave room for routing and synthesis while keeping a hard cap.
+            recursion_limit = _recursion_limit(request.max_iterations)
+            final_state = await graph.ainvoke(
+                initial_state,
+                config={"recursion_limit": recursion_limit},
+            )
         except Exception as exc:
             logger.exception("Agent graph execution failed: %s", exc)
             duration_ms = (time.perf_counter() - start_time) * 1000
@@ -273,7 +284,12 @@ class AgentService:
         last_tool_result_count = 0
         all_tool_results: list[dict[str, Any]] = []
 
-        async for chunk in graph.astream(initial_state, stream_mode="updates"):
+        recursion_limit = _recursion_limit(request.max_iterations)
+        async for chunk in graph.astream(
+            initial_state,
+            config={"recursion_limit": recursion_limit},
+            stream_mode="updates",
+        ):
             for node_name, node_update in chunk.items():
                 if node_name == "route_node":
                     yield {
