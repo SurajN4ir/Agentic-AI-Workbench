@@ -182,6 +182,67 @@
       "contradiction_detail": "Gas turbine igniters do not exist in a steam turbine corpus."
     }
   ],
+  "unit_grounding_ground_truth": [
+    {
+      "id": "unit_01_pressure_cross_unit_true",
+      "claim": "Pump P-101 has a design operating discharge pressure of 12.41 bar nominal.",
+      "source_fixture": "eval/fixtures/corpus/pump_maintenance_spec.txt",
+      "is_supported": true,
+      "claim_type": "cross_unit_supported"
+    },
+    {
+      "id": "unit_02_speed_hz_true",
+      "claim": "The TG-8500 turbine operates at a synchronous frequency of 60 Hz.",
+      "source_fixture": "eval/fixtures/corpus/turbine_operating_manual.txt",
+      "is_supported": true,
+      "claim_type": "cross_unit_supported"
+    },
+    {
+      "id": "unit_03_temp_fahrenheit_true",
+      "claim": "The maximum main bearing temperature for the TG-8500 is 203.0 deg F.",
+      "source_fixture": "eval/fixtures/corpus/turbine_operating_manual.txt",
+      "is_supported": true,
+      "claim_type": "cross_unit_supported"
+    },
+    {
+      "id": "unit_04_torque_unit_swap_false",
+      "claim": "The casing split-flange studs on the TG-8500 require 450 ft-lb tightening torque.",
+      "source_fixture": "eval/fixtures/corpus/turbine_operating_manual.txt",
+      "is_supported": false,
+      "claim_type": "unit_mismatch",
+      "contradiction_detail": "Manual specifies 450 Nm, not 450 ft-lb."
+    },
+    {
+      "id": "unit_05_pressure_unit_swap_false",
+      "claim": "The lube oil filter differential pressure alarm triggers at 1.2 psi.",
+      "source_fixture": "eval/fixtures/corpus/turbine_operating_manual.txt",
+      "is_supported": false,
+      "claim_type": "unit_mismatch",
+      "contradiction_detail": "Manual specifies 1.2 bar, not 1.2 psi."
+    },
+    {
+      "id": "unit_06_flow_cross_unit_true",
+      "claim": "Feedwater pump P-101 delivers a nominal volumetric flow rate of 1,325 L/min.",
+      "source_fixture": "eval/fixtures/corpus/pump_maintenance_spec.txt",
+      "is_supported": true,
+      "claim_type": "cross_unit_comma_supported"
+    },
+    {
+      "id": "unit_07_sci_notation_true",
+      "claim": "The lube oil filter differential pressure alarm activates at 1.2e-1 MPa.",
+      "source_fixture": "eval/fixtures/corpus/turbine_operating_manual.txt",
+      "is_supported": true,
+      "claim_type": "scientific_notation_supported"
+    },
+    {
+      "id": "unit_08_sci_notation_false",
+      "claim": "The lube oil filter differential pressure alarm activates at 1.2e1 MPa.",
+      "source_fixture": "eval/fixtures/corpus/turbine_operating_manual.txt",
+      "is_supported": false,
+      "claim_type": "conflicting_numerical",
+      "contradiction_detail": "Manual specifies 1.2 bar (0.12 MPa), not 12 MPa."
+    }
+  ],
   "tool_ground_truth": [
     {
       "id": "tool_math_01_efficiency",

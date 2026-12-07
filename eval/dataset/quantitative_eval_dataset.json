@@ -73,6 +73,19 @@
         {"id": "claim_07_absent_component", "ground_truth_id": "claim_07_absent_component"}
       ]
     },
+    "unit_grounding_suite": {
+      "metric_types": ["Accuracy", "Precision", "Recall", "Specificity", "F1", "FalseAcceptanceRate"],
+      "test_cases": [
+        {"id": "unit_01_pressure_cross_unit_true", "ground_truth_id": "unit_01_pressure_cross_unit_true"},
+        {"id": "unit_02_speed_hz_true", "ground_truth_id": "unit_02_speed_hz_true"},
+        {"id": "unit_03_temp_fahrenheit_true", "ground_truth_id": "unit_03_temp_fahrenheit_true"},
+        {"id": "unit_04_torque_unit_swap_false", "ground_truth_id": "unit_04_torque_unit_swap_false"},
+        {"id": "unit_05_pressure_unit_swap_false", "ground_truth_id": "unit_05_pressure_unit_swap_false"},
+        {"id": "unit_06_flow_cross_unit_true", "ground_truth_id": "unit_06_flow_cross_unit_true"},
+        {"id": "unit_07_sci_notation_true", "ground_truth_id": "unit_07_sci_notation_true"},
+        {"id": "unit_08_sci_notation_false", "ground_truth_id": "unit_08_sci_notation_false"}
+      ]
+    },
     "tool_suite": {
       "metric_types": ["NumericalAccuracy", "ToleranceMatch"],
       "math_tasks": [
