@@ -1,4 +1,5 @@
 {
+  "status_note": "INVALID - produced by prior runner schema bug (data passed as list instead of {\"results\": [...]}), causing EMPTY_RETRIEVAL on every case. Superseded by eval/reports/unit_grounding_before_after.json. Do not cite.",
   "phase": "after_unit_aware_validator",
   "grounding_suite_7_cases": {
     "status": "completed",

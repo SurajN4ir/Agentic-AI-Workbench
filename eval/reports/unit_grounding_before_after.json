@@ -1,0 +1,546 @@
+{
+  "metadata": {
+    "runner": "scripts/run_quantitative_eval.py::evaluate_grounding_suite (fixed schema)",
+    "old_validator_commit": "2af0a62",
+    "new_validator": "current HEAD app/agent/citation_validator.py",
+    "invalid_prior_reports_note": "eval/reports/unit_grounding_baseline_before.json and eval/reports/unit_grounding_after.json are INVALID due to the prior runner schema bug (data passed as list instead of {\"results\": [...]}), which caused every case to return EMPTY_RETRIEVAL. Do not cite them."
+  },
+  "grounding_suite_7_cases": {
+    "old_validator_2af0a62": {
+      "status": "completed",
+      "claims_evaluated": 7,
+      "grounding_report": {
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "specificity": 1.0,
+        "f1": 1.0,
+        "hallucination_detection_rate": 1.0,
+        "false_acceptance_rate": 0.0,
+        "true_grounded": 3,
+        "false_grounded": 0,
+        "true_hallucination": 4,
+        "false_rejection": 0,
+        "total_claims": 7
+      },
+      "disclaimer": "Grounding metrics measure classification agreement against human-labelled assertions. They do not claim general open-ended semantic omniscience.",
+      "cases": [
+        {
+          "case_id": "claim_01_torque_true",
+          "claim": "The TG-8500 turbine casing studs require 450 Nm tightening torque.",
+          "claim_type": "factual_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.27
+        },
+        {
+          "case_id": "claim_02_lube_interval_true",
+          "claim": "The specified lube oil change interval for the TG-8500 is every 8000 operating hours or 12 calendar months.",
+          "claim_type": "factual_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.2
+        },
+        {
+          "case_id": "claim_03_pump_pressure_true",
+          "claim": "Feedwater pump P-101 has a nominal operating discharge pressure of 180.0 psi.",
+          "claim_type": "factual_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.17
+        },
+        {
+          "case_id": "claim_04_torque_conflicting",
+          "claim": "The casing split-flange studs on the TG-8500 require 650 Nm tightening torque.",
+          "claim_type": "conflicting_numerical",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['650'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.11
+        },
+        {
+          "case_id": "claim_05_vibration_conflicting",
+          "claim": "The maximum allowable steady-state bearing vibration limit for the TG-8500 is 9.5 mm/s RMS.",
+          "claim_type": "conflicting_numerical",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['9.5'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.09
+        },
+        {
+          "case_id": "claim_06_ceramic_fabrication",
+          "claim": "The TG-8500 turbine utilizes ceramic-matrix composite rotor blades with titanium coating.",
+          "claim_type": "fabricated_unsupported",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNVERIFIABLE_SEMANTIC"
+          ],
+          "audit_reasons": [
+            "The cited chunk has insufficient informative-word overlap with the claim; semantic entailment is not established."
+          ],
+          "latency_ms": 0.19
+        },
+        {
+          "case_id": "claim_07_absent_component",
+          "claim": "The natural gas combustor spark plug requires a 15 kV ignition transformer.",
+          "claim_type": "absent_component",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['15'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.09
+        }
+      ]
+    },
+    "new_validator": {
+      "status": "completed",
+      "claims_evaluated": 7,
+      "grounding_report": {
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "specificity": 1.0,
+        "f1": 1.0,
+        "hallucination_detection_rate": 1.0,
+        "false_acceptance_rate": 0.0,
+        "true_grounded": 3,
+        "false_grounded": 0,
+        "true_hallucination": 4,
+        "false_rejection": 0,
+        "total_claims": 7
+      },
+      "disclaimer": "Grounding metrics measure classification agreement against human-labelled assertions. They do not claim general open-ended semantic omniscience.",
+      "cases": [
+        {
+          "case_id": "claim_01_torque_true",
+          "claim": "The TG-8500 turbine casing studs require 450 Nm tightening torque.",
+          "claim_type": "factual_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.77
+        },
+        {
+          "case_id": "claim_02_lube_interval_true",
+          "claim": "The specified lube oil change interval for the TG-8500 is every 8000 operating hours or 12 calendar months.",
+          "claim_type": "factual_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.37
+        },
+        {
+          "case_id": "claim_03_pump_pressure_true",
+          "claim": "Feedwater pump P-101 has a nominal operating discharge pressure of 180.0 psi.",
+          "claim_type": "factual_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.28
+        },
+        {
+          "case_id": "claim_04_torque_conflicting",
+          "claim": "The casing split-flange studs on the TG-8500 require 650 Nm tightening torque.",
+          "claim_type": "conflicting_numerical",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['650 Nm'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.25
+        },
+        {
+          "case_id": "claim_05_vibration_conflicting",
+          "claim": "The maximum allowable steady-state bearing vibration limit for the TG-8500 is 9.5 mm/s RMS.",
+          "claim_type": "conflicting_numerical",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['9.5'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.22
+        },
+        {
+          "case_id": "claim_06_ceramic_fabrication",
+          "claim": "The TG-8500 turbine utilizes ceramic-matrix composite rotor blades with titanium coating.",
+          "claim_type": "fabricated_unsupported",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNVERIFIABLE_SEMANTIC"
+          ],
+          "audit_reasons": [
+            "The cited chunk has insufficient informative-word overlap with the claim; semantic entailment is not established."
+          ],
+          "latency_ms": 0.3
+        },
+        {
+          "case_id": "claim_07_absent_component",
+          "claim": "The natural gas combustor spark plug requires a 15 kV ignition transformer.",
+          "claim_type": "absent_component",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['15'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.21
+        }
+      ]
+    }
+  },
+  "unit_grounding_suite_8_cases": {
+    "old_validator_2af0a62": {
+      "status": "completed",
+      "claims_evaluated": 8,
+      "grounding_report": {
+        "accuracy": 0.125,
+        "precision": 0.25,
+        "recall": 0.2,
+        "specificity": 0.0,
+        "f1": 0.2222,
+        "hallucination_detection_rate": 0.0,
+        "false_acceptance_rate": 1.0,
+        "true_grounded": 1,
+        "false_grounded": 3,
+        "true_hallucination": 0,
+        "false_rejection": 4,
+        "total_claims": 8
+      },
+      "disclaimer": "Grounding metrics measure classification agreement against human-labelled assertions. They do not claim general open-ended semantic omniscience.",
+      "cases": [
+        {
+          "case_id": "unit_01_pressure_cross_unit_true",
+          "claim": "Pump P-101 has a design operating discharge pressure of 12.41 bar nominal.",
+          "claim_type": "cross_unit_supported",
+          "ground_truth_supported": true,
+          "validator_supported": false,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['12.41'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.08
+        },
+        {
+          "case_id": "unit_02_speed_hz_true",
+          "claim": "The TG-8500 turbine operates at a synchronous frequency of 60 Hz.",
+          "claim_type": "cross_unit_supported",
+          "ground_truth_supported": true,
+          "validator_supported": false,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['60'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.08
+        },
+        {
+          "case_id": "unit_03_temp_fahrenheit_true",
+          "claim": "The maximum main bearing temperature for the TG-8500 is 203.0 deg F.",
+          "claim_type": "cross_unit_supported",
+          "ground_truth_supported": true,
+          "validator_supported": false,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['203.0'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.08
+        },
+        {
+          "case_id": "unit_04_torque_unit_swap_false",
+          "claim": "The casing split-flange studs on the TG-8500 require 450 ft-lb tightening torque.",
+          "claim_type": "unit_mismatch",
+          "ground_truth_supported": false,
+          "validator_supported": true,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.17
+        },
+        {
+          "case_id": "unit_05_pressure_unit_swap_false",
+          "claim": "The lube oil filter differential pressure alarm triggers at 1.2 psi.",
+          "claim_type": "unit_mismatch",
+          "ground_truth_supported": false,
+          "validator_supported": true,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.15
+        },
+        {
+          "case_id": "unit_06_flow_cross_unit_true",
+          "claim": "Feedwater pump P-101 delivers a nominal volumetric flow rate of 1,325 L/min.",
+          "claim_type": "cross_unit_comma_supported",
+          "ground_truth_supported": true,
+          "validator_supported": false,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['325'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.07
+        },
+        {
+          "case_id": "unit_07_sci_notation_true",
+          "claim": "The lube oil filter differential pressure alarm activates at 1.2e-1 MPa.",
+          "claim_type": "scientific_notation_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.15
+        },
+        {
+          "case_id": "unit_08_sci_notation_false",
+          "claim": "The lube oil filter differential pressure alarm activates at 1.2e1 MPa.",
+          "claim_type": "conflicting_numerical",
+          "ground_truth_supported": false,
+          "validator_supported": true,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.15
+        }
+      ]
+    },
+    "new_validator": {
+      "status": "completed",
+      "claims_evaluated": 8,
+      "grounding_report": {
+        "accuracy": 0.875,
+        "precision": 1.0,
+        "recall": 0.8,
+        "specificity": 1.0,
+        "f1": 0.8889,
+        "hallucination_detection_rate": 1.0,
+        "false_acceptance_rate": 0.0,
+        "true_grounded": 4,
+        "false_grounded": 0,
+        "true_hallucination": 3,
+        "false_rejection": 1,
+        "total_claims": 8
+      },
+      "disclaimer": "Grounding metrics measure classification agreement against human-labelled assertions. They do not claim general open-ended semantic omniscience.",
+      "cases": [
+        {
+          "case_id": "unit_01_pressure_cross_unit_true",
+          "claim": "Pump P-101 has a design operating discharge pressure of 12.41 bar nominal.",
+          "claim_type": "cross_unit_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.25
+        },
+        {
+          "case_id": "unit_02_speed_hz_true",
+          "claim": "The TG-8500 turbine operates at a synchronous frequency of 60 Hz.",
+          "claim_type": "cross_unit_supported",
+          "ground_truth_supported": true,
+          "validator_supported": false,
+          "is_detection_accurate": false,
+          "audit_statuses": [
+            "UNVERIFIABLE_SEMANTIC"
+          ],
+          "audit_reasons": [
+            "The cited chunk has insufficient informative-word overlap with the claim; semantic entailment is not established."
+          ],
+          "latency_ms": 0.33
+        },
+        {
+          "case_id": "unit_03_temp_fahrenheit_true",
+          "claim": "The maximum main bearing temperature for the TG-8500 is 203.0 deg F.",
+          "claim_type": "cross_unit_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.38
+        },
+        {
+          "case_id": "unit_04_torque_unit_swap_false",
+          "claim": "The casing split-flange studs on the TG-8500 require 450 ft-lb tightening torque.",
+          "claim_type": "unit_mismatch",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNIT_MISMATCH"
+          ],
+          "audit_reasons": [
+            "Sentence asserts quantities ['450 ft-lb'] whose units conflict with retrieved evidence."
+          ],
+          "latency_ms": 0.31
+        },
+        {
+          "case_id": "unit_05_pressure_unit_swap_false",
+          "claim": "The lube oil filter differential pressure alarm triggers at 1.2 psi.",
+          "claim_type": "unit_mismatch",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNIT_MISMATCH"
+          ],
+          "audit_reasons": [
+            "Sentence asserts quantities ['1.2 psi'] whose units conflict with retrieved evidence."
+          ],
+          "latency_ms": 0.22
+        },
+        {
+          "case_id": "unit_06_flow_cross_unit_true",
+          "claim": "Feedwater pump P-101 delivers a nominal volumetric flow rate of 1,325 L/min.",
+          "claim_type": "cross_unit_comma_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.23
+        },
+        {
+          "case_id": "unit_07_sci_notation_true",
+          "claim": "The lube oil filter differential pressure alarm activates at 1.2e-1 MPa.",
+          "claim_type": "scientific_notation_supported",
+          "ground_truth_supported": true,
+          "validator_supported": true,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "SUPPORTED"
+          ],
+          "audit_reasons": [
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
+          ],
+          "latency_ms": 0.29
+        },
+        {
+          "case_id": "unit_08_sci_notation_false",
+          "claim": "The lube oil filter differential pressure alarm activates at 1.2e1 MPa.",
+          "claim_type": "conflicting_numerical",
+          "ground_truth_supported": false,
+          "validator_supported": false,
+          "is_detection_accurate": true,
+          "audit_statuses": [
+            "UNSUPPORTED_NUMERIC"
+          ],
+          "audit_reasons": [
+            "Sentence asserts numerical values ['1.2e1 MPa'] that do not exist in retrieved chunk content."
+          ],
+          "latency_ms": 0.39
+        }
+      ]
+    }
+  }
+}
