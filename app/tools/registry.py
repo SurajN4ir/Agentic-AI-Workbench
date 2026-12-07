@@ -86,7 +86,7 @@ class ToolRegistry:
                     "type": "function",
                     "function": {
                         "name": "code_sandbox",
-                        "description": "Execute untrusted Python code inside an isolated, air-gapped Docker container with numpy, pandas, scipy, sympy, openpyxl, matplotlib.",
+                        "description": "Execute untrusted Python code inside the configured Docker container with numpy, pandas, scipy, sympy, openpyxl, and matplotlib.",
                         "parameters": {
                             "type": "object",
                             "properties": {
@@ -143,22 +143,22 @@ class ToolRegistry:
             )
         )
 
-        # 4. Deliverable Document Generator (Word .docx, Excel .xlsx, Markdown)
+        # 4. Deliverable Document Generator (Word, Excel, PowerPoint, PDF, Markdown)
         self.register(
             ToolDefinition(
                 name="doc_gen",
-                description="Generate downloadable reports and workbooks (.docx, .xlsx, .md) inside the session workspace.",
+                description="Generate downloadable DOCX, XLSX, PPTX, PDF, or Markdown files inside the session workspace.",
                 schema={
                     "type": "function",
                     "function": {
                         "name": "doc_gen",
-                        "description": "Generate a downloadable Word report (.docx), Excel spreadsheet (.xlsx), or Markdown document.",
+                        "description": "Generate a downloadable DOCX report, XLSX workbook, PPTX presentation, PDF report, or Markdown document from the supplied content.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "format": {
                                     "type": "string",
-                                    "enum": ["docx", "xlsx", "markdown"],
+                                    "enum": ["docx", "xlsx", "pptx", "pdf", "markdown"],
                                     "description": "The output file format.",
                                 },
                                 "title": {
@@ -179,7 +179,7 @@ class ToolRegistry:
                                         },
                                         "required": ["body"],
                                     },
-                                    "description": "Required non-empty body sections for docx/markdown unless a non-empty table is supplied.",
+                                    "description": "Required content blocks for docx, pdf, pptx, or markdown. Supply sections as objects with non-empty heading/body text, or provide a table with headers and at least one row.",
                                 },
                                 "content": {
                                     "type": "string",
@@ -188,13 +188,20 @@ class ToolRegistry:
                                 "table": {
                                     "type": "object",
                                     "properties": {
-                                        "headers": {"type": "array", "items": {"type": "string"}},
-                                        "rows": {"type": "array", "items": {"type": "array"}},
+                                        "headers": {"type": "array", "items": {"type": "string"}, "description": "Column labels, for example [\"Asset\", \"Maximum Pressure\"]."},
+                                        "rows": {
+                                            "type": "array",
+                                            "items": {"type": "array", "items": {"type": "string"}},
+                                            "description": "Array of data rows; each row must have one string per header.",
+                                        },
                                     },
-                                    "description": "Non-empty headers and at least one correctly sized row for XLSX; optional table block for reports.",
+                                    "required": ["headers", "rows"],
+                                    "additionalProperties": False,
+                                    "description": "An object with headers and rows (not a list). For XLSX, both must be non-empty and each row must match the headers.",
                                 },
                             },
                             "required": ["format", "title"],
+                            "additionalProperties": False,
                         },
                     },
                 },
@@ -409,6 +416,7 @@ class ToolRegistry:
         status = ToolStatus.SUCCESS if res.success else ToolStatus.ERROR
         return ToolResult(
             status=status,
+            output=res.stdout or res.stderr,
             data={
                 "stdout": res.stdout,
                 "exit_code": res.exit_code,
@@ -457,6 +465,12 @@ class ToolRegistry:
             elif fmt == "markdown":
                 spec = ReportSpec(title=title, sections=blocks, filename=filename)
                 out_path = ArtifactGenerator.generate_markdown(spec, session_id)
+            elif fmt == "pdf":
+                spec = ReportSpec(title=title, sections=blocks, filename=filename)
+                out_path = ArtifactGenerator.generate_pdf(spec, session_id)
+            elif fmt == "pptx":
+                spec = ReportSpec(title=title, sections=blocks, filename=filename)
+                out_path = ArtifactGenerator.generate_pptx(spec, session_id)
             else:
                 return ToolResult(status=ToolStatus.ERROR, error=f"Unsupported deliverable format: '{fmt}'")
 
@@ -576,6 +590,13 @@ class ToolRegistry:
 
             pipeline = get_ocr_pipeline()
             ocr_res = pipeline.process_image(pil_image)
+
+            if ocr_res.error is not None:
+                return ToolResult(
+                    status=ToolStatus.ERROR,
+                    error=f"OCR processing failed [{ocr_res.error.code}]: {ocr_res.error.message}",
+                    data={"ocr_error": ocr_res.error.model_dump(), "file_path": str(resolved_path)},
+                )
 
             if ocr_res.engine in ("ocr_unavailable", "tesseract_unavailable", "vision_model_unavailable") and not ocr_res.text.strip():
                 return ToolResult(

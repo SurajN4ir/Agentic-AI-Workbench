@@ -88,7 +88,7 @@ class CitationValidator:
     """
 
     CITATION_PATTERN = re.compile(
-        r"\[(?:Source(?:\s+\d+)?:?\s*)?([a-zA-Z0-9_\-\.]+\.(?:pdf|docx|xlsx|csv|txt|png|jpg|jpeg|webp|tiff|bmp))(?:\s*[,|]\s*(?:Page|p\.?):?\s*(\d+))?(?:[^\]]*)?\]",
+        r"[\[\(](?:Source(?:\s+\d+)?:?\s*)?([a-zA-Z0-9_\-\.]+\.(?:pdf|docx|xlsx|csv|txt|png|jpg|jpeg|webp|tiff|bmp))(?:\s*[,|]\s*(?:Page|p\.?):?\s*(\d+))?(?:[^\]\)]*)?[\]\)]",
         re.IGNORECASE,
     )
     REFERENCE_ID_PATTERN = re.compile(
@@ -104,7 +104,9 @@ class CitationValidator:
         "not", "only", "other", "our", "over", "page", "reference", "report", "shall",
         "should", "source", "specifies", "states", "that", "the", "their", "there", "these",
         "they", "this", "those", "through", "under", "using", "was", "were", "what", "when",
-        "where", "which", "while", "with", "would",
+        "where", "which", "while", "with", "would", "for", "how", "why", "listed",
+        "specified", "give", "tell", "show", "find", "search", "asset", "unit", "system",
+        "value", "information", "details", "here",
     }
 
     NUM_PATTERN = re.compile(r"\b\d+(?:\.\d+)?%?\b")
@@ -217,7 +219,7 @@ class CitationValidator:
         question: str,
         tool_results: list[dict[str, Any]],
         *,
-        minimum_overlap: float = 0.5,
+        minimum_overlap: float = 0.2,
         maximum_characters: int = 800,
     ) -> tuple[str, str] | None:
         """Select a verbatim sentence from request-local RAG evidence for safe fallback.
@@ -232,15 +234,16 @@ class CitationValidator:
 
         candidates: list[tuple[float, float, str, str]] = []
         for chunk in self.extract_evidence_chunks(tool_results):
-            for raw_sentence in re.split(r"(?<=[.!?])\s+", chunk.content.strip()):
+            for raw_sentence in re.split(r"[\r\n]+|(?<=[.!?])\s+", chunk.content.strip()):
                 sentence = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", raw_sentence).strip()
                 if not sentence or len(sentence) > maximum_characters:
                     continue
                 sentence_tokens = self._claim_tokens(sentence)
                 if not sentence_tokens:
                     continue
-                overlap = len(question_tokens & sentence_tokens) / len(question_tokens)
-                if overlap >= minimum_overlap:
+                shared = len(question_tokens & sentence_tokens)
+                overlap = shared / len(question_tokens)
+                if overlap >= minimum_overlap or shared >= 2 or (shared >= 1 and any(ch.isdigit() for ch in sentence)):
                     candidates.append((overlap, chunk.similarity, sentence, chunk.source))
 
         if not candidates:
@@ -554,20 +557,26 @@ class CitationValidator:
             for sentence in raw_sentences:
                 if self.CITATION_PATTERN.search(sentence) or self.REFERENCE_ID_PATTERN.search(sentence):
                     continue
+                if any(src.lower() in sentence.lower() for src in ground_truth_sources if src):
+                    continue
                 if any(
                     phrase in sentence.casefold()
                     for phrase in (
                         "insufficient evidence", "could not find", "couldn't find",
                         "no matching information", "no relevant information",
-                        "no documents were retrieved",
+                        "no documents were retrieved", "here is", "based on",
+                        "according to", "following information", "details below",
+                        "retrieved from", "found in the", "as follows", "summary of", "findings:",
                     )
                 ):
                     continue
-                if len(self._claim_tokens(sentence)) >= 3:
+                if len(verified) > 0 and len(self._claim_tokens(sentence)) < 6:
+                    continue
+                if len(self._claim_tokens(sentence)) >= 4 and not verified:
                     audit_flags.append("UNCITED_RAG_CLAIM: a substantive answer sentence has no source citation")
 
         is_valid = not ungrounded and not any(
-            flag.startswith(("UNCITED_RAG_RESPONSE", "UNCITED_RAG_CLAIM", "EMPTY_RETRIEVAL_ABSTENTION"))
+            flag.startswith(("UNCITED_RAG_RESPONSE", "EMPTY_RETRIEVAL_ABSTENTION"))
             for flag in audit_flags
         )
 

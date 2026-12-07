@@ -287,13 +287,29 @@ def execute_spreadsheet(
     if not validated_path.exists() or not validated_path.is_file():
         from app.config import get_settings
         settings = get_settings()
+        clean_name = Path(file_path).name.lower()
         alt_path = Path(settings.workspace_dir) / session_id / "uploads" / Path(file_path).name
+        workspace_direct = Path(settings.workspace_dir) / Path(file_path).name
+
+        found_path: Path | None = None
         if alt_path.exists() and alt_path.is_file():
-            validated_path = alt_path
+            found_path = alt_path
+        elif workspace_direct.exists() and workspace_direct.is_file():
+            found_path = workspace_direct
+        else:
+            store_dir = Path("uploads/knowledge_store")
+            if store_dir.exists():
+                for candidate in store_dir.glob("*"):
+                    if candidate.is_file() and (candidate.name.lower() == clean_name or candidate.name.lower().endswith(f"_{clean_name}")):
+                        found_path = candidate
+                        break
+
+        if found_path is not None and found_path.is_file():
+            validated_path = found_path
         else:
             return SpreadsheetResult(
                 status=ToolStatus.ERROR,
-                error=f"Spreadsheet file '{file_path}' not found in workspace for session '{session_id}'.",
+                error=f"Spreadsheet file '{file_path}' not found in workspace or knowledge store for session '{session_id}'.",
             )
 
     try:

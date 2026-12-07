@@ -91,7 +91,7 @@ async def execute_sandbox_endpoint(
     db: AsyncSession = Depends(get_db),
     registry: ToolRegistry = Depends(get_tool_registry),
 ) -> ToolResult:
-    """Executes untrusted code within an isolated, air-gapped Docker sandbox (requires developer/analyst/admin role)."""
+    """Executes untrusted code in the configured Docker sandbox (requires developer/analyst/admin role)."""
     tool = registry.get_tool("code_sandbox")
     if tool is None or current_user.role not in tool.required_roles:
         raise HTTPException(

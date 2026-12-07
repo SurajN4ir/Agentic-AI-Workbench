@@ -55,8 +55,9 @@ class ArtifactInfo(BaseModel):
 
 class GenerateArtifactRequest(BaseModel):
     """Request payload to generate a downloadable deliverable."""
-    format: Literal["docx", "xlsx", "markdown"] = Field(..., description="Deliverable format")
+    format: Literal["docx", "xlsx", "pptx", "pdf", "markdown"] = Field(..., description="Deliverable format")
     session_id: str | None = Field(default=None, description="Workspace session UUID")
     filename: str | None = Field(default=None, description="Desired output filename")
     report_spec: ReportSpec | None = Field(default=None, description="Content spec if format is docx or markdown")
+    presentation_spec: ReportSpec | None = Field(default=None, description="Ordered slide content if format is pptx")
     spreadsheet_spec: SpreadsheetSpec | None = Field(default=None, description="Content spec if format is xlsx")

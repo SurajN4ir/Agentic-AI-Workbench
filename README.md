@@ -22,6 +22,19 @@ The **Sovereign On-Premise Agentic AI Workbench** is a local-first academic prot
 
 Inference is configured through a local **Ollama** endpoint. This application configuration alone does not prove that host traffic or every deployment service is isolated from external networks.
 
+### Optional open-source integrations
+
+The existing parsers, OCR, SQL/pgvector retrieval, and bounded LangGraph workflow remain the default. Optional integrations are enabled explicitly and their dependencies are isolated in separate manifests:
+
+- **Docling**: set `DOCUMENT_PARSER_BACKEND=docling` for PDF/DOCX structured extraction; native parsers remain the default. PDF parsing requires pre-provisioned model files and `DOCLING_ARTIFACTS_PATH`; the adapter rejects PDF conversion when these are absent, preventing implicit downloads.
+- **PaddleOCR**: install a platform-compatible PaddlePaddle runtime and `requirements-integrations-paddleocr.txt`, then set `OCR_ENGINE=paddleocr`. The project defaults the model paths to the provisioned local PP-OCRv5 mobile assets under `workspace/models/paddleocr`; override `PADDLEOCR_DETECTION_MODEL_DIR` and `PADDLEOCR_RECOGNITION_MODEL_DIR` for another local installation. The adapter does not download model weights, and the existing Tesseract selection remains the default.
+- **Paired OCR evaluation**: run `python eval/benchmark_ocr_integrations.py` to compare the current vision model and PaddleOCR on the same four controlled fixtures and unchanged ground truth. Each run writes a unique report under `eval/reports/ocr_integrations/`; use this only after the engines and local model assets are provisioned.
+- **Qdrant**: install `requirements-integrations-qdrant.txt` and set `QDRANT_ENABLED=true`. Local persistent mode is the default; server mode requires `QDRANT_MODE=server`. SQL remains authoritative for document/citation metadata. Existing SQL chunks are mirrored when their source file is ingested again; configure Qdrant and reconcile the corpus before relying on Qdrant rankings.
+- **garak**: install `requirements-integrations-garak.txt` and run `python eval/run_garak_scan.py`. It only targets the allowlisted local Ollama models and probes; the CLI enforces loopback, a bounded timeout, and unique report paths under `eval/reports/garak/`.
+- **LangGraph**: the pinned runtime is declared in the dependency manifests and both normal and streaming agent execution pass an explicit recursion limit derived from the request iteration cap.
+
+Optional integration dependencies are not installed by the base setup and these adapters have not been live-validated on this workstation unless a dated report says otherwise. Review model and weight licenses separately from Python package licenses before redistribution or operational use.
+
 ---
 
 ## Key Capabilities
@@ -50,7 +63,7 @@ Inference is configured through a local **Ollama** endpoint. This application co
    - **`math_eval`:** Deterministic AST-parsed mathematical computation engine preventing LLM mental arithmetic errors.
    - **`spreadsheet`:** High-performance tabular telemetry parser and aggregator for CSV and Excel files.
    - **`ocr_extract`:** Local optical character recognition engine with pypdfium2 PDF page rendering and 1024-token vision transcription.
-   - **`code_sandbox`:** Isolated code execution runner with Docker container isolation; strictly enforces a fail-closed policy (`Execution blocked (fail-closed)`) when the Docker daemon is unreachable.
+   - **`code_sandbox`:** Docker-backed code execution configured with resource and network restrictions. Runtime isolation requires a reachable, correctly configured Docker daemon; fail-closed behavior is covered by code/tests but was not runtime-verified in this pass.
    - **`doc_gen` & `file_io`:** Automated report synthesis and secure path-traversal-guarded file management.
 
 6. **Benchmark & Evaluation Analytics Dashboard:**
@@ -58,7 +71,7 @@ Inference is configured through a local **Ollama** endpoint. This application co
    - Visual analytics tracking scenario results, composite quality scores, latency distributions, and regression trends. Evaluation results are specific to their recorded test data and environment.
 
 7. **Local-First Security & Governance:**
-   - Strict Offline Guard: an application-level Python socket interceptor that blocks non-loopback connections from the guarded process. This is not a host firewall, does not isolate every service, and does not establish an air gap.
+   - Network egress: `STRICT_OFFLINE` does not install an application-wide guard. A legacy optional helper covers `urllib` only; host and deployment egress controls must be enforced and independently verified.
    - Role-Based Access Control (RBAC) with three standard roles: `admin`, `engineer`, `analyst`.
    - Time-based One-Time Password (TOTP) Multi-Factor Authentication with encrypted backup codes.
    - Append-only relational audit logging recording all authentication events, tool invocations, and citation grounding checks in SQLite / PostgreSQL.
@@ -154,9 +167,9 @@ ollama pull qwen3:8b
 
 In accordance with rigorous academic engineering standards, the following operational constraints are transparently documented:
 
-1. **Sandboxed Code Execution Fail-Closed Policy:**
+1. **Docker Sandbox Configuration:**
    - Isolated container execution requires an active, accessible Docker daemon.
-   - When the host Docker daemon is stopped or unavailable, the workbench enforces a strict fail-closed policy (`Execution blocked (fail-closed)`), preventing uncontained execution on the host operating system.
+   - Code inspection and tests cover a fail-closed path when Docker is unavailable; real sandbox isolation was not verified because the Docker Desktop engine was unavailable in this pass.
 2. **Optical Character Recognition Engine & Scope:**
    - While native Tesseract binaries are supported when installed on the host OS (`tesseract.exe`), they are **optional**.
    - The workbench incorporates `VisionModelOCREngine`, which renders PDF pages at 2.0x scale using `pypdfium2` and transcribes high-resolution text, serials, and tables verbatim using `qwen3.5:4b` with a 1024-token budget without requiring external C++ OCR binaries.
@@ -166,7 +179,7 @@ In accordance with rigorous academic engineering standards, the following operat
 
 ### Browser and Docker Runtime Acceptance
 
-- **Browser-driven UI:** 13/13 synthetic acceptance checks passed, covering login, upload, Knowledge Hub inspection, RAG, citation navigation, DOCX/XLSX generation, downloads, and browser errors. The JSON record is `eval/post-audit-2026-10-26-completion/browser_acceptance_verified-final-explicit-docx-2026-10-26.json`.
+- **Browser-driven UI:** 13/13 synthetic acceptance checks passed, covering login, upload, Knowledge Hub inspection, RAG, citation navigation, DOCX/XLSX generation, downloads, and browser errors. The JSON record is `eval/reports/browser_acceptance_verified-final-explicit-docx-2026-10-26.json`.
 - **Code sandbox:** 12/12 live checks passed on Docker Desktop 29.7.2, including non-root execution, denied host-privilege operations and network access, workspace mounts, timeout, cleanup, and failure behavior. See `eval/post-audit-2026-10-26/docker_sandbox_runtime.json`.
 - These checks verify the browser workflow and the code-execution container only. The host previously reached public HTTPS and the Compose network is not configured as internal. The project is suitable for a controlled synthetic-data academic demonstration with disclosed limits; it is **not ready for confidential industrial data or production deployment**.
 
@@ -201,7 +214,8 @@ Ensure your `.env` contains:
 ```ini
 APP_ENV=production
 DEBUG=false
-STRICT_OFFLINE=true
+# Informational only; this does not enforce application or host network isolation.
+STRICT_OFFLINE=false
 OLLAMA_BASE_URL=http://127.0.0.1:11434
 DEFAULT_REASONING_MODEL=llama3.2:latest
 DEFAULT_VISION_MODEL=qwen3.5:4b
@@ -249,7 +263,7 @@ Access the application in your browser at `http://127.0.0.1:8000` (production bu
 
 ## Test and Verification Suite
 
-The repository undergoes exhaustive automated test verification across unit, integration, and end-to-end acceptance layers:
+The repository includes unit, integration, and acceptance checks. The commands below are available; use dated verification reports for evidence of which checks ran and their results:
 
 ```powershell
 # Run full automated test suite
@@ -272,13 +286,13 @@ The repository undergoes exhaustive automated test verification across unit, int
 ```
 
 ### Automated Pytest Summary
-- **Last complete model-enabled run (2026-10-26):** 291 passed, 1 skipped, 0 failed (292 collected; 84.41 seconds).
-- The skip was a Windows symlink-creation restriction in `tests/test_tools/test_adversarial_security.py`.
-- A later publish-preflight run could not reach the local Ollama HTTP endpoint and reported 279 passed, 12 skipped, 1 failed. The failure was `test_real_ollama_health_and_list`; model-backed integration tests were unavailable in that run. See `eval/reports/current_project_status.md` for context.
-- The full suite was not rerun after the final Docker non-root change; the four sandbox unit tests and live Docker checks passed separately.
+- **Latest full run (2026-10-26):** 312 passed, 1 skipped, 0 failed in 85.82 seconds. It ran with local socket access so Windows asyncio tests could execute; the one skip was symlink creation not permitted at `tests/test_tools/test_adversarial_security.py:71`.
+- The local Ollama-backed generation, embedding, OCR, RAG, and agent integration tests ran in that suite and passed. This does not establish application-wide or host network isolation.
+- In the ordinary restricted sandbox, Python's Windows asyncio socketpair initialization stalled before test execution. No global event-loop policy change was made.
+- See `eval/reports/open_source_integrations_report.md` for optional integration blockers, exact check commands, and deployment limitations.
 
 ### Operational Hardening & Security Disclosures
-1. **Sandbox Fail-Closed Policy:** When the Docker daemon is unreachable or stopped on the host system, code execution fails closed (`Execution blocked (fail-closed)`), strictly preventing uncontained execution on the host OS.
+1. **Sandbox limitation:** Docker sandboxing is configured to fail closed. Runtime behavior and isolation were not verified in this pass because the Docker Desktop engine was unavailable.
 2. **Local Vision OCR Engine Fallback:** When Tesseract is unavailable, `VisionModelOCREngine` can use the locally configured `qwen3.5:4b` model. Its measured synthetic-fixture errors are recorded above; serial tags require human verification.
 3. **Zero Hardcoded Secrets & Dynamic Credential Ingestion:** Administrative and user credentials are cryptographically generated, hashed with bcrypt, and loaded dynamically from `.env` or system environment variables (`SOVEREIGN_ADMIN_PASSWORD`, `SOVEREIGN_ANALYST_PASSWORD`), ensuring zero credential leakage in source tracking.
 
@@ -330,7 +344,7 @@ The current held-out routing result is **35/35 (100%)**. The quantitative run is
 
 ## Project Synopsis Alignment Matrix
 
-The implementation satisfies all foundational, operational, and security requirements stipulated in the approved B.Tech major project specification:
+This matrix maps project features to implementation areas; it is not a claim that all security requirements or deployment controls have been independently validated:
 
 | Synopsis Requirement | Architectural Component | Implementing Source Code Files |
 |---|---|---|
@@ -343,7 +357,7 @@ The implementation satisfies all foundational, operational, and security require
 | **Vision & PDF OCR Engine** | High-resolution PDF rasterization and vision transcription | `app/knowledge/ocr/vision_engine.py`, `app/knowledge/ocr/pipeline.py` |
 | **Interactive Grounding UI** | Knowledge Hub chunk browser and citation grounding inspector | `frontend/src/components/KnowledgeHub.tsx`, `frontend/src/components/CitationInspectorDrawer.tsx` |
 | **Evaluation Benchmark UI** | Benchmark dashboard and scenario analytics | `frontend/src/components/BenchmarkDashboard.tsx`, `app/benchmarks/service.py` |
-| **Local-First Security & RBAC** | Application-level socket guard, JWT sessions, TOTP MFA, append-only audit | `app/identity/service.py`, `app/identity/totp.py`, `app/audit/service.py` |
+| **Local-First Security & RBAC** | Local service configuration, JWT sessions, TOTP MFA, append-only audit; no app-wide egress guard | `app/identity/service.py`, `app/identity/totp.py`, `app/audit/service.py` |
 
 ---
 

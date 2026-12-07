@@ -87,6 +87,23 @@ htmlcov/
 .ruff_cache/
 eval_report.md
 
+# --- Temporary evaluation & browser-run artifacts ---
+.vite/
+eval/.completion-*/
+eval/.priority12-*/
+eval/.docgen-tests/
+eval/.final-publication-full-*/
+eval/.integration-pytest-*/
+eval/.master-mission-*/
+eval/.phase-validation-*/
+eval/.postpub-ocr-*/
+eval/.push-validation-*/
+eval/.security-lab-runtime/
+eval/master-mission-*/
+eval/post-audit-2026-10-25/
+eval/post-audit-2026-10-26-completion/
+eval/post-audit-2026-10-26/docker-sandbox-workspace/
+
 # --- Docker ---
 docker-compose.override.yml
 

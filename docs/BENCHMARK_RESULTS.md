@@ -12,7 +12,7 @@
 | **System Memory (RAM)** | 24 GB LPDDR5x Unified Memory | $\ge 32$ GB High-Speed DDR5 |
 | **Graphics (GPU / VRAM)** | Integrated AMD Radeon 860M (Shared Unified RAM) | Dedicated NVIDIA RTX 4080/4090 (16 GB Dedicated VRAM) |
 | **Operating System** | Windows 11 Pro (Host) + Hyper-V Containers | Ubuntu 22.04 LTS / Windows Subsystem for Linux (WSL2) |
-| **Local LLM Engine** | Ollama (Local Air-Gapped Daemon, localhost:11434) | Ollama + vLLM / llama.cpp Server |
+| **Local LLM Engine** | Ollama local daemon (`localhost:11434`; host egress is not established by this configuration) | Ollama + vLLM / llama.cpp Server |
 | **Target Quantized Model**| `qwen2.5:3b-instruct-q4_K_M` (~2.0 GB VRAM footprint) | `qwen2.5:7b-instruct` / `qwen2.5-coder:7b` (8-14 GB VRAM) |
 
 > [!NOTE] Hardware Distinction Notice

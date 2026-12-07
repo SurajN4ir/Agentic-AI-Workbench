@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-SUPPORTED_FORMATS = {"docx", "xlsx", "markdown"}
+SUPPORTED_FORMATS = {"docx", "xlsx", "pptx", "pdf", "markdown"}
 
 
 def normalize_doc_gen_input(input_data: Any) -> tuple[dict[str, Any] | None, str | None]:
     """Validate a deliverable request and normalize legacy ``content`` to sections.
 
-    DOCX/Markdown require substantive section text or a non-empty table. XLSX
-    requires headers and at least one row. Invalid requests never reach a file
-    generator, so they cannot create empty title-only artifacts.
+    Text documents and presentations require substantive section text or a
+    non-empty table. XLSX requires headers and at least one row. Invalid requests
+    never reach a file generator, so they cannot create empty title-only artifacts.
     """
     if not isinstance(input_data, dict):
         return None, "Invalid arguments: doc_gen expects a JSON object."
@@ -58,6 +58,16 @@ def normalize_doc_gen_input(input_data: Any) -> tuple[dict[str, Any] | None, str
         sections = [{"heading": None, "body": content.strip()}]
 
     raw_table = input_data.get("table")
+    # Accept top-level headers and rows as a table alias
+    if raw_table is None and "headers" in input_data and "rows" in input_data:
+        raw_table = {"headers": input_data.get("headers"), "rows": input_data.get("rows")}
+
+    # Normalize list-of-dicts table representation (common in JSON data)
+    if isinstance(raw_table, list) and raw_table and all(isinstance(item, dict) for item in raw_table):
+        extracted_headers = list(raw_table[0].keys())
+        extracted_rows = [[str(item.get(k, "")) for k in extracted_headers] for item in raw_table]
+        raw_table = {"headers": extracted_headers, "rows": extracted_rows}
+
     table: dict[str, Any] | None = None
     has_table = False
     if raw_table is not None:
@@ -88,7 +98,20 @@ def normalize_doc_gen_input(input_data: Any) -> tuple[dict[str, Any] | None, str
 
     if fmt == "xlsx":
         if not has_table:
-            return None, "Validation failed: XLSX generation requires non-empty table headers and at least one data row."
+            # If sections or content was provided for XLSX, synthesize a clean tabular representation
+            if sections:
+                synthesized_rows: list[list[Any]] = []
+                for idx, s in enumerate(sections):
+                    heading_text = s.get("heading") or f"Item {idx + 1}"
+                    synthesized_rows.append([heading_text, s["body"]])
+                table = {
+                    "headers": ["Parameter / Section", "Details / Value"],
+                    "rows": synthesized_rows,
+                    "caption": title.strip(),
+                }
+                has_table = True
+            else:
+                return None, "Validation failed: XLSX generation requires non-empty table headers and at least one data row."
     elif not sections and not has_table:
         return None, f"Validation failed: {fmt} generation requires non-empty section content or a non-empty table."
 

@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """
-verify_airgap.py — Sovereign Air-Gap & Security Integrity Verifier
+verify_airgap.py — Static checks and urllib-helper handler tests
 
-Automated audit tool to verify that the Sovereign Agentic AI Workbench strictly
-adheres to air-gapped enterprise security requirements:
-1. Active Egress Interception: Outbound HTTP/HTTPS requests to non-loopback hosts are blocked.
-2. Codebase Outbound URL Audit: Zero unauthorized external telemetry or cloud APIs in app/.
-3. Sandbox Security Profile: Air-gapped container settings (network_mode=none, cap_drop=ALL).
+Checks selected repository properties; these checks do not establish an air gap:
+1. Direct synthetic handler check; not urllib runtime, application-wide, or host egress enforcement.
+2. Codebase URL text scan (not a complete data-flow or egress audit).
+3. Sandbox configuration inspection (not runtime container verification).
 4. Secrets & Git Hygiene: .env is gitignored and not tracked; secrets >= 32 chars.
 5. Docker Compose Profile: Localhost-only (127.0.0.1) bindings; no hardcoded passwords.
 6. Serialization & AST Safety: Zero pickle deserialization; zero eval() in math engine.
@@ -18,7 +17,6 @@ import ast
 import re
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
@@ -33,12 +31,11 @@ class CheckResult(NamedTuple):
 
 
 def check_socket_egress() -> CheckResult:
-    """Verify that OfflineGuard intercepts and blocks outbound non-loopback network calls."""
+    """Test the urllib-only helper; this does not verify socket or host egress."""
     from app.network.offline_guard import (
         OfflineViolationError,
         _BlockingHandler,
         _is_allowed_host,
-        install_offline_guard,
     )
 
     # 1. Host allowlist check
@@ -49,9 +46,9 @@ def check_socket_egress() -> CheckResult:
             "CRITICAL: Localhost/127.0.0.1 not recognized as allowed host",
         )
 
-    if _is_allowed_host("8.8.8.8") or _is_allowed_host("api.openai.com"):
+    if _is_allowed_host("8.8.8.8"):
         return CheckResult(
-            "Egress Interception Guard",
+            "urllib-only Egress Helper",
             False,
             "CRITICAL: External addresses (8.8.8.8 / api.openai.com) marked as allowed!",
         )
@@ -70,7 +67,7 @@ def check_socket_egress() -> CheckResult:
     try:
         handler._check(FakeExternalRequest())
         return CheckResult(
-            "Egress Interception Guard",
+            "urllib-only Egress Helper",
             False,
             "CRITICAL: Fake external request was NOT blocked by _BlockingHandler!",
         )
@@ -81,31 +78,15 @@ def check_socket_egress() -> CheckResult:
         handler._check(FakeLocalRequest())
     except Exception as e:
         return CheckResult(
-            "Egress Interception Guard",
+            "urllib-only Egress Helper",
             False,
             f"CRITICAL: Localhost request was blocked: {e}",
         )
 
-    # 3. urllib.request opener installation
-    install_offline_guard()
-
-    try:
-        req = urllib.request.Request("https://api.anthropic.com/v1/messages")
-        urllib.request.urlopen(req, timeout=1)  # noqa: S310
-        return CheckResult(
-            "Egress Interception Guard",
-            False,
-            "CRITICAL: urllib.request to external URL succeeded without raising!",
-        )
-    except OfflineViolationError:
-        pass  # expected
-    except Exception:  # noqa: S110
-        pass
-
     return CheckResult(
-        "Egress Interception Guard",
+        "urllib-only Egress Helper",
         True,
-        "OfflineGuard active: outbound external requests blocked with OfflineViolationError.",
+        "Direct synthetic checks verified _BlockingHandler rejects an external host and accepts loopback; urllib integration, HTTPX, sockets, subprocesses, and host egress are not verified.",
     )
 
 
@@ -167,7 +148,7 @@ def check_codebase_urls() -> CheckResult:
 
 
 def check_sandbox_configuration() -> CheckResult:
-    """Verify Docker sandbox enforces air-gap, unprivileged execution, and fail-closed policy."""
+    """Inspect configured Docker sandbox settings; does not perform runtime isolation tests."""
     sandbox_file = PROJECT_ROOT / "app" / "sandbox" / "docker_sandbox.py"
     if not sandbox_file.exists():
         return CheckResult("Sandbox Security Profile", False, "docker_sandbox.py not found")
@@ -190,7 +171,7 @@ def check_sandbox_configuration() -> CheckResult:
     return CheckResult(
         "Sandbox Security Profile",
         True,
-        "Air-gap container configuration verified (network_mode=none, cap_drop=ALL, fail-closed policy).",
+        "Sandbox source contains network_mode=none, cap_drop=ALL, and fail-closed markers; runtime isolation is not verified.",
     )
 
 
@@ -329,7 +310,7 @@ def check_serialization_and_math_safety() -> CheckResult:
 
 def main() -> int:
     print("\n" + "=" * 70)
-    print(" SOVEREIGN AIR-GAP & SECURITY INTEGRITY VERIFIER")
+    print(" REPOSITORY SECURITY CHECKS (NOT AN AIR-GAP TEST)")
     print(" Validating On-Premise Industrial Security Constraints")
     print("=" * 70 + "\n")
 
@@ -357,7 +338,7 @@ def main() -> int:
     print("-" * 70)
     passed_count = sum(1 for r in results if r.passed)
     total_count = len(results)
-    print(f"Summary: {passed_count}/{total_count} Security & Air-Gap Checks Passed.")
+    print(f"Summary: {passed_count}/{total_count} selected repository checks passed; host egress is not verified.")
     print("=" * 70 + "\n")
 
     return 0 if all_passed else 1

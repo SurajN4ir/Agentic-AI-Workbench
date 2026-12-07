@@ -37,7 +37,7 @@ def test_doc_gen_rejects_empty_or_malformed_arguments() -> None:
             {"format": "xlsx", "title": "Sheet", "table": {"headers": ["A", "B"], "rows": [[1]]}},
             "exactly 2 cells",
         ),
-        ({"format": "pdf", "title": "Title", "content": "Text"}, "unsupported doc_gen format"),
+        ({"format": "bad_format", "title": "Title", "content": "Text"}, "unsupported doc_gen format"),
     ]
     for arguments, expected_error in cases:
         normalized, error = normalize_doc_gen_input(arguments)

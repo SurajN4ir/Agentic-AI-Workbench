@@ -419,6 +419,26 @@ class AgentGraphBuilder:
         max_limit = min(state.get("max_iterations", 8), 15)
 
         if has_tool_calls:
+            tool_results = state.get("tool_results", [])
+            pending_names = {
+                call.get("function", {}).get("name")
+                for call in state.get("tool_calls", [])
+                if isinstance(call, dict)
+            }
+            if tool_results:
+                latest = tool_results[-1]
+                latest_name = latest.get("tool_name")
+                latest_metadata = latest.get("metadata") or {}
+                if latest.get("status") == "error" and latest_metadata.get("validation_failed") and latest_name in pending_names:
+                    consecutive_failures = 0
+                    for result in reversed(tool_results):
+                        metadata = result.get("metadata") or {}
+                        if result.get("tool_name") != latest_name or result.get("status") != "error" or not metadata.get("validation_failed"):
+                            break
+                        consecutive_failures += 1
+                    if consecutive_failures >= 2:
+                        logger.warning("Stopping repeated invalid arguments for tool '%s' after %d attempts", latest_name, consecutive_failures)
+                        return "synthesize_node"
             if iterations >= max_limit:
                 logger.warning(
                     "Agent reached safety iteration limit (%d >= %d). Halting loop.",
@@ -579,6 +599,17 @@ class AgentGraphBuilder:
         iteration_count = state.get("iteration_count", 0)
         max_iterations = min(state.get("max_iterations", 8), 15)
         tool_results = state.get("tool_results", [])
+
+        if tool_results:
+            latest = tool_results[-1]
+            metadata = latest.get("metadata") or {}
+            if latest.get("status") == "error" and metadata.get("validation_failed"):
+                tool_name = latest.get("tool_name") or "requested tool"
+                error = latest.get("error") or "The supplied arguments did not satisfy the tool schema."
+                return {
+                    "final_response": f"I couldn't complete the {tool_name} step because its arguments were invalid: {error} No deliverable was created.",
+                    "status": "failed",
+                }
 
         # If loop was cut off by max_iterations safety bound without final text
         if iteration_count >= max_iterations and (not final_resp or not final_resp.strip()):

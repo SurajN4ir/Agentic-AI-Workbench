@@ -23,6 +23,7 @@ from app.config import get_settings
 from app.database import AsyncSessionLocal, get_db
 from app.identity.dependencies import get_current_user
 from app.identity.models import User
+from app.knowledge.ocr.base import OCRProcessingError
 from app.knowledge.service import KnowledgeService, SearchResult, get_knowledge_service
 
 logger = logging.getLogger("sovereign.knowledge.router")
@@ -327,13 +328,16 @@ async def upload_document(
     try:
         temp_path.write_bytes(content)
 
-        doc = await service.ingest_file(
-            db=db,
-            file_path=temp_path,
-            filename=filename,
-            user_id=current_user.id,
-            collection_id=collection_id,
-        )
+        try:
+            doc = await service.ingest_file(
+                db=db,
+                file_path=temp_path,
+                filename=filename,
+                user_id=current_user.id,
+                collection_id=collection_id,
+            )
+        except OCRProcessingError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.failure.model_dump()) from exc
 
         return DocumentUploadResponse(
             id=doc.id,

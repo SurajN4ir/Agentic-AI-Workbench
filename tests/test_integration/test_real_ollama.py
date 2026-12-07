@@ -6,6 +6,7 @@ Integration tests verifying inference against the real local Ollama daemon.
 
 import pytest
 from app.models.ollama import OllamaProvider
+from app.models.schemas import GenerateOptions
 
 from tests.test_integration.helpers import get_available_ollama_models, is_ollama_reachable
 
@@ -36,6 +37,7 @@ async def test_real_ollama_generate() -> None:
     resp = await provider.generate(
         model="llama3.2:latest",
         prompt="Respond with exactly two words: 'SYSTEM OPERATIONAL'.",
+        options=GenerateOptions(temperature=0.0, max_tokens=8, extra_params={"seed": 42}),
     )
     assert len(resp.content.strip()) > 0
     assert "SYSTEM" in resp.content.upper() or "OPERATIONAL" in resp.content.upper()

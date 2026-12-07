@@ -121,6 +121,16 @@ async def generate_artifact(
                 raise HTTPException(status_code=400, detail="spreadsheet_spec required for format 'xlsx'")
             target = ArtifactGenerator.generate_xlsx(request.spreadsheet_spec, session_id)
 
+        elif fmt == "pptx":
+            if not request.presentation_spec:
+                raise HTTPException(status_code=400, detail="presentation_spec required for format 'pptx'")
+            target = ArtifactGenerator.generate_pptx(request.presentation_spec, session_id)
+
+        elif fmt == "pdf":
+            if not request.report_spec:
+                raise HTTPException(status_code=400, detail="report_spec required for format 'pdf'")
+            target = ArtifactGenerator.generate_pdf(request.report_spec, session_id)
+
         elif fmt == "markdown":
             if not request.report_spec:
                 raise HTTPException(status_code=400, detail="report_spec required for format 'markdown'")

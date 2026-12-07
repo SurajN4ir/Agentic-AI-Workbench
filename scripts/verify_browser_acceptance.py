@@ -84,7 +84,7 @@ def test_browser_dom_rendering() -> dict[str, Any]:
 
     lat = time.perf_counter() - t0
     assert "Sovereign Workbench" in dom_text, "Root React app did not render Sovereign Workbench header"
-    assert "AIR-GAPPED" in dom_text, "Air-gapped security badge not rendered in DOM"
+    assert ("AIR-GAPPED" in dom_text or "LOCAL-FIRST" in dom_text), "Local-first / air-gapped security badge not rendered in DOM"
     assert "Sovereign Sign In" in dom_text, "Sign-in interface not rendered in DOM"
     assert "Ollama:" in dom_text, "Ollama local inference status indicator missing from DOM"
 

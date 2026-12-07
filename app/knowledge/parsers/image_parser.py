@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from app.knowledge.ocr.base import OCRProcessingError
 from app.knowledge.ocr.pipeline import get_ocr_pipeline
 from app.knowledge.parsers.base import BaseDocumentParser, DocumentSection
 
@@ -47,7 +48,11 @@ class ImageParser(BaseDocumentParser):
                     ocr_text = ocr_res.text.strip()
                     meta["ocr_engine"] = ocr_res.engine
                     meta["ocr_confidence"] = ocr_res.confidence
+                    if ocr_res.error is not None:
+                        raise OCRProcessingError(ocr_res.error)
                 except Exception as ocr_err:
+                    if isinstance(ocr_err, OCRProcessingError):
+                        raise
                     logger.warning("OCR extraction error on %s: %s", file_path.name, ocr_err)
                     meta["ocr_error"] = str(ocr_err)
 
@@ -80,6 +85,8 @@ class ImageParser(BaseDocumentParser):
                     )
 
         except Exception as exc:
+            if isinstance(exc, OCRProcessingError):
+                raise
             logger.error("Failed to parse image '%s': %s", file_path, exc)
 
         return sections

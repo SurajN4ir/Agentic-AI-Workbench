@@ -75,7 +75,7 @@ class DockerSandbox:
         session_id: str,
         timeout_s: int | None = None,
     ) -> SandboxExecutionResult:
-        """Executes Python code inside an isolated, air-gapped Docker container.
+        """Executes Python code inside the configured Docker container.
 
         Enforces strict fail-closed security: If Docker is unavailable, refuses
         to execute rather than falling back to dangerous host execution.

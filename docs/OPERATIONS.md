@@ -48,7 +48,7 @@ cp .env.example .env
 |---|---|---|---|
 | `POSTGRES_PASSWORD` | Master password for PostgreSQL database | **Mandatory** | `Sup3rSecur3_Pg_Passw0rd_2026!` |
 | `JWT_SECRET_KEY` | Cryptographic key for signing HS256 tokens | **Mandatory** ($\ge 32$ chars) | `openssl rand -hex 32` |
-| `STRICT_OFFLINE` | Enables application-level network egress blocking | Recommended | `true` |
+| `STRICT_OFFLINE` | Legacy flag; currently logs a warning but does not enforce egress blocking | Informational only | `false` |
 | `POSTGRES_HOST` | Database hostname or container service name | Default | `postgres` (or `127.0.0.1` locally) |
 | `OLLAMA_BASE_URL` | Loopback address of local Ollama server | Default | `http://ollama:11434` (or `http://127.0.0.1:11434`) |
 | `MAX_UPLOAD_SIZE_BYTES` | Maximum allowed document upload size | Default | `52428800` (50 MB) |
@@ -102,21 +102,12 @@ docker compose exec backend alembic upgrade head
 
 ## 6. Security & Air-Gap Verification
 
-Execute the automated Sovereign Air-Gap verification script to validate that zero network egress or credential vulnerabilities exist:
+Run the repository checks below for selected static properties and a synthetic check of the urllib helper's handler. They do not validate urllib integration, host egress, application-wide network isolation, or an air gap:
 
 ```bash
 python scripts/verify_airgap.py
 ```
-Expected output:
-```
-[PASS] Egress Interception Guard
-[PASS] Codebase Outbound URL Audit
-[PASS] Sandbox Security Profile
-[PASS] Secrets & Git Hygiene
-[PASS] Docker Compose Profile
-[PASS] Serialization & AST Safety
-Summary: 6/6 Security & Air-Gap Checks Passed.
-```
+A passing result means only that the listed source/configuration checks passed. The first check directly calls the helper's handler with synthetic request objects; the sandbox check inspects configuration text and does not exercise Docker. Neither establishes network isolation.
 
 ---
 
