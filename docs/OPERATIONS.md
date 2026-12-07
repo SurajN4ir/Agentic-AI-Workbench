@@ -83,15 +83,15 @@ docker compose logs -f backend
 ## 5. First-Time Initialization & Administration
 
 ### 5.1. Provision the Initial System Administrator
-Execute the secure admin provisioning CLI script:
+Ensure `.env` has valid `POSTGRES_PASSWORD` and `JWT_SECRET_KEY` values and migrations are applied, then run the interactive admin provisioning script (no CLI flags):
 ```bash
 # In local Python environment:
-python scripts/setup_admin.py --username admin --email admin@sovereign.local --role admin
+python scripts/setup_admin.py
 
 # Inside Docker backend container:
-docker compose exec backend python scripts/setup_admin.py --username admin --email admin@sovereign.local --role admin
+docker compose exec backend python scripts/setup_admin.py
 ```
-The script will prompt for a secure password (minimum 12 characters, requiring uppercase, lowercase, numbers, and symbols) and print a base32 TOTP pairing secret along with an ASCII terminal QR code.
+The script interactively prompts for username, display name, optional email/department, and a secure password (minimum 12 characters, requiring uppercase, lowercase, numbers, and symbols), and creates a user with `role="admin"`. After starting the application, enable 2FA via `/auth/2fa/setup`.
 
 ### 5.2. Run Database Migrations Manually (if needed)
 ```bash
