@@ -46,23 +46,38 @@ class ApiClient {
   }
 
   async checkHealth(): Promise<HealthStatus> {
-    const res = await fetch('/health')
-    return res.json()
+    try {
+      const res = await fetch('/health')
+      if (!res.ok) return { status: 'unreachable' }
+      return await res.json()
+    } catch {
+      return { status: 'unreachable' }
+    }
   }
 
   async checkReady(): Promise<HealthStatus> {
-    const res = await fetch('/ready')
-    return res.json()
+    try {
+      const res = await fetch('/ready')
+      if (!res.ok) return { status: 'not_ready', database: 'unreachable' }
+      return await res.json()
+    } catch {
+      return { status: 'not_ready', database: 'unreachable' }
+    }
   }
 
   async login(username: string, password: string): Promise<TokenResponse> {
-    const res = await fetch('/api/v1/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    })
+    let res: Response
+    try {
+      res = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      })
+    } catch {
+      throw new Error('Connection refused: Backend API is starting or unreachable. Please retry in a moment.')
+    }
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Login failed' }))
+      const err = await res.json().catch(() => ({ detail: 'Invalid credentials or login failed' }))
       throw new Error(err.detail || 'Authentication failed')
     }
     const data: TokenResponse = await res.json()
@@ -379,6 +394,30 @@ class ApiClient {
       throw new Error(err.detail || 'Download failed')
     }
     return res.blob()
+  }
+
+  async generateArtifact(payload: {
+    format: 'docx' | 'xlsx' | 'pptx' | 'pdf'
+    session_id: string
+    filename: string
+    report_spec?: { title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    presentation_spec?: { title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    spreadsheet_spec?: { filename: string; sheets: Array<{ name: string; headers: string[]; rows: string[][] }> }
+  }): Promise<ArtifactInfo> {
+    const res = await fetch('/api/v1/artifacts/generate', {
+      method: 'POST',
+      headers: { ...this.getHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Artifact generation failed' }))
+    if (!res.ok) {
+      const detail = data.detail
+      const message = Array.isArray(detail)
+        ? detail.map((item: { loc?: unknown[]; msg?: string }) => `${Array.isArray(item.loc) ? item.loc.join('.') + ': ' : ''}${item.msg || JSON.stringify(item)}`).join('; ')
+        : typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : 'Artifact generation failed'
+      throw new Error(message)
+    }
+    return data
   }
 
   // --- Benchmarks & Evaluation ---

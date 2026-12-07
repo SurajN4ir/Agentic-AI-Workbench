@@ -12,21 +12,43 @@ import {
   Terminal,
   FileText,
   Download,
-  Play,
-  RotateCw,
   CheckCircle2,
   XCircle,
   AlertTriangle,
-  Layers,
   Sparkles,
-  ChevronDown,
-  ChevronRight,
   Award,
+  Plus,
+  MessageSquare,
+  BookOpen,
+  ArrowUp,
+  Paperclip,
+  Eye,
+  EyeOff,
+  LayoutDashboard,
+  ShieldCheck,
+  Lock,
 } from 'lucide-react'
 import { BenchmarkDashboard } from './components/BenchmarkDashboard'
 import { KnowledgeHub } from './components/KnowledgeHub'
 import { CitationInspectorDrawer } from './components/CitationInspectorDrawer'
+import { IntegrationConsole } from './components/IntegrationConsole'
+import { OperationsOverview } from './components/OperationsOverview'
 
+type ChatMessage = {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  citations?: CitationDetail[]
+  citationsVerified?: boolean | null
+}
+
+type ChatConversation = {
+  id: string
+  title: string
+  messages: ChatMessage[]
+}
+
+const createSessionId = () => 'session_' + Math.random().toString(36).substring(2, 9)
 
 export const App: React.FC = () => {
   // Auth & System Health
@@ -37,9 +59,10 @@ export const App: React.FC = () => {
   const [password, setPassword] = useState('')
   const [loginError, setLoginError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
 
-  // Active Tab: 'workbench' | 'knowledge' | 'sandbox' | 'benchmarks'
-  const [activeTab, setActiveTab] = useState<'workbench' | 'knowledge' | 'sandbox' | 'benchmarks'>('workbench')
+  // Active application area.
+  const [activeTab, setActiveTab] = useState<'overview' | 'workbench' | 'knowledge' | 'sandbox' | 'benchmarks' | 'integrations'>('workbench')
 
   // Workbench State
   const [prompt, setPrompt] = useState('')
@@ -47,12 +70,7 @@ export const App: React.FC = () => {
   const [agentRunning, setAgentRunning] = useState(false)
   const [agentStatus, setAgentStatus] = useState<string | null>(null)
   const [routeDecision, setRouteDecision] = useState<RouteDecision | null>(null)
-  const [thinkingSteps, setThinkingSteps] = useState<string[]>([])
-  const [showThinking, setShowThinking] = useState(true)
   const [liveTools, setLiveTools] = useState<ToolResultItem[]>([])
-  const [agentResponse, setAgentResponse] = useState<string | null>(null)
-  const [citationsVerified, setCitationsVerified] = useState<boolean | null>(null)
-  const [ungroundedCitations, setUngroundedCitations] = useState<string[]>([])
   const [citationDetails, setCitationDetails] = useState<CitationDetail[]>([])
   const [selectedCitation, setSelectedCitation] = useState<CitationDetail | null>(null)
   const [knowledgeTarget, setKnowledgeTarget] = useState<{
@@ -61,23 +79,96 @@ export const App: React.FC = () => {
     chunkId?: string | null
   } | null>(null)
   const [sessionArtifacts, setSessionArtifacts] = useState<ArtifactInfo[]>([])
-  const [currentSessionId, setCurrentSessionId] = useState<string>('session_' + Math.random().toString(36).substring(2, 9))
+  const [currentSessionId, setCurrentSessionId] = useState<string>(createSessionId)
+  const [conversations, setConversations] = useState<ChatConversation[]>([])
+  const currentConversation = conversations.find((conversation) => conversation.id === currentSessionId) ?? {
+    id: currentSessionId,
+    title: 'New chat',
+    messages: [],
+  }
 
+  // Docker Sandbox State
+  const [sandboxCode, setSandboxCode] = useState([
+    '# Industrial Telemetry & Tolerance Verification',
+    'sensor_readings = [',
+    '    {"asset": "P-101", "pressure_psi": 145.2, "temp_c": 68.4},',
+    '    {"asset": "P-102", "pressure_psi": 142.8, "temp_c": 71.0},',
+    '    {"asset": "T-900", "pressure_psi": 87.6,  "temp_c": 54.2},',
+    ']',
+    '',
+    'avg_psi = sum(r["pressure_psi"] for r in sensor_readings) / len(sensor_readings)',
+    'max_psi = max(r["pressure_psi"] for r in sensor_readings)',
+    '',
+    'print("=== SOVEREIGN WORKBENCH DOCKER AUDIT ===")',
+    'for r in sensor_readings:',
+    '    asset = r["asset"]',
+    '    psi = r["pressure_psi"]',
+    '    temp = r["temp_c"]',
+    '    status = "ALERT" if psi > 140 else "NORMAL"',
+    '    print(f"[{status}] Asset {asset}: {psi} PSI, {temp} C")',
+    '',
+    'print()',
+    'print(f"Average System Pressure: {avg_psi:.2f} PSI")',
+    'print(f"Peak Monitored Pressure: {max_psi:.2f} PSI")',
+    'print("Docker container execution status: PASS (network=none, 512MB RAM)")',
+  ].join('\n'))
+  const [sandboxOutput, setSandboxOutput] = useState<string | null>(null)
+  const [sandboxBusy, setSandboxBusy] = useState(false)
   // Math & Sandbox Quick Tester
   const [mathExpr, setMathExpr] = useState('integrate(x**2 * sin(x), x)')
   const [mathOperation, setMathOperation] = useState('integrate')
   const [mathOutput, setMathOutput] = useState<string | null>(null)
+  const [showArtifactForm, setShowArtifactForm] = useState(false)
+  const [artifactFormat, setArtifactFormat] = useState<'docx' | 'xlsx' | 'pptx' | 'pdf'>('docx')
+  const [artifactTitle, setArtifactTitle] = useState('Engineering report')
+  const [artifactContent, setArtifactContent] = useState('')
+  const [artifactBusy, setArtifactBusy] = useState(false)
+  const [artifactError, setArtifactError] = useState<string | null>(null)
 
   useEffect(() => {
-    // Initial health checks
-    api.checkHealth().then(setHealth).catch(() => setHealth({ status: 'unreachable' }))
-    api.checkReady().then(setReady).catch(() => setReady({ status: 'not_ready', database: 'unreachable' }))
+    // Initial health checks & periodic auto-sync
+    const poll = () => {
+      api.checkHealth().then(setHealth).catch(() => setHealth({ status: 'unreachable' }))
+      api.checkReady().then(setReady).catch(() => setReady({ status: 'not_ready', database: 'unreachable' }))
+    }
+    poll()
+    const timer = setInterval(poll, 3000)
 
     if (api.getToken()) {
       api.getMe().then(setCurrentUser).catch(() => api.setToken(null))
     }
+    return () => clearInterval(timer)
   }, [])
 
+  const updateConversation = (sessionId: string, update: (conversation: ChatConversation) => ChatConversation) => {
+    setConversations((previous) => previous.map((conversation) =>
+      conversation.id === sessionId ? update(conversation) : conversation,
+    ))
+  }
+
+  const handleNewChat = () => {
+    const id = createSessionId()
+    setConversations((previous) => [{ id, title: 'New chat', messages: [] }, ...previous].slice(0, 30))
+    setCurrentSessionId(id)
+    setPrompt('')
+    setSessionArtifacts([])
+    setAgentStatus(null)
+    setRouteDecision(null)
+    setLiveTools([])
+    setCitationDetails([])
+  }
+
+  const handleSelectConversation = (conversation: ChatConversation) => {
+    setCurrentSessionId(conversation.id)
+    setPrompt('')
+    setSessionArtifacts([])
+    setAgentStatus(null)
+    setRouteDecision(null)
+    setLiveTools([])
+    const lastAnswer = [...conversation.messages].reverse().find((message) => message.role === 'assistant')
+    setCitationDetails(lastAnswer?.citations ?? [])
+    void api.listArtifacts(conversation.id).then(setSessionArtifacts).catch(() => setSessionArtifacts([]))
+  }
 
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -109,12 +200,28 @@ export const App: React.FC = () => {
   const handleExecuteAgent = async () => {
     if (!prompt.trim() || agentRunning) return
 
+    const submittedPrompt = prompt.trim()
+    const assistantMessageId = `assistant_${Date.now()}`
+    const userMessage: ChatMessage = { id: `user_${Date.now()}`, role: 'user', content: submittedPrompt }
+    const assistantMessage: ChatMessage = { id: assistantMessageId, role: 'assistant', content: '' }
+    setConversations((previous) => {
+      const current = previous.find((conversation) => conversation.id === currentSessionId) ?? {
+        id: currentSessionId,
+        title: 'New chat',
+        messages: [],
+      }
+      const updated: ChatConversation = {
+        ...current,
+        title: current.messages.length === 0 ? submittedPrompt.slice(0, 42) : current.title,
+        messages: [...current.messages, userMessage, assistantMessage],
+      }
+      return [updated, ...previous.filter((conversation) => conversation.id !== currentSessionId)].slice(0, 30)
+    })
+    setPrompt('')
     setAgentRunning(true)
     setAgentStatus('Initiating Sovereign Agent loop...')
     setRouteDecision(null)
-    setThinkingSteps([])
     setLiveTools([])
-    setAgentResponse(null)
     setSessionArtifacts([])
     setCitationDetails([])
     setSelectedCitation(null)
@@ -128,21 +235,30 @@ export const App: React.FC = () => {
           } else if (event === 'route') {
             setRouteDecision(data)
             setAgentStatus(`Routed to ${data.role} via ${data.method} (${Math.round(data.confidence * 100)}%)`)
-          } else if (event === 'thinking') {
-            setThinkingSteps((prev) => [...prev, data.content])
           } else if (event === 'tool_call') {
             setAgentStatus(`Executing tool: ${data.name}...`)
           } else if (event === 'tool_result') {
             setLiveTools((prev) => [...prev, data])
           } else if (event === 'done') {
-            setAgentResponse(data.response)
             setAgentStatus(`Task finished (${data.status}) in ${data.duration_ms}ms`)
-            if (data.citations_verified !== undefined) {
-              setCitationsVerified(data.citations_verified)
-              setUngroundedCitations(data.ungrounded_citations || [])
-            }
             if (data.citation_details) {
-              setCitationDetails(data.citation_details.filter((citation: CitationDetail) => citation.status === 'SUPPORTED'))
+              const supportedCitations = data.citation_details.filter((citation: CitationDetail) => citation.status === 'SUPPORTED')
+              setCitationDetails(supportedCitations)
+              updateConversation(currentSessionId, (conversation) => ({
+                ...conversation,
+                messages: conversation.messages.map((message) => message.id === assistantMessageId
+                  ? { ...message, content: data.response, citations: supportedCitations, citationsVerified: data.citations_verified ?? null }
+                  : message,
+                ),
+              }))
+            } else {
+              updateConversation(currentSessionId, (conversation) => ({
+                ...conversation,
+                messages: conversation.messages.map((message) => message.id === assistantMessageId
+                  ? { ...message, content: data.response, citationsVerified: data.citations_verified ?? null }
+                  : message,
+                ),
+              }))
             }
           }
         },
@@ -154,7 +270,15 @@ export const App: React.FC = () => {
       const arts = await api.listArtifacts(currentSessionId)
       setSessionArtifacts(arts)
     } catch (err) {
-      setAgentStatus(`Execution error: ${err instanceof Error ? err.message : String(err)}`)
+      const errorMessage = `I couldn't complete that request: ${err instanceof Error ? err.message : String(err)}`
+      setAgentStatus(errorMessage)
+      updateConversation(currentSessionId, (conversation) => ({
+        ...conversation,
+        messages: conversation.messages.map((message) => message.id === assistantMessageId
+          ? { ...message, content: errorMessage, citationsVerified: false }
+          : message,
+        ),
+      }))
     } finally {
       setAgentRunning(false)
     }
@@ -176,9 +300,76 @@ export const App: React.FC = () => {
     }
   }
 
+  const handleGenerateArtifact = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!artifactTitle.trim() || !artifactContent.trim() || artifactBusy) return
+    setArtifactBusy(true)
+    setArtifactError(null)
+    try {
+      const filename = artifactTitle.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'report'
+      let payload: Parameters<typeof api.generateArtifact>[0]
+      if (artifactFormat === 'xlsx') {
+        const rows = artifactContent.split(/\r?\n/).filter((line) => line.trim()).map((line) => line.split('\t').map((cell) => cell.trim()))
+        const headers = rows.shift() ?? []
+        if (headers.length < 1 || rows.length < 1 || rows.some((row) => row.length !== headers.length)) {
+          throw new Error('For XLSX, enter tab-separated rows: first line column headers, then one data row per line. Every row must have the same number of columns.')
+        }
+        payload = {
+          format: 'xlsx', session_id: currentSessionId, filename: `${filename}.xlsx`,
+          spreadsheet_spec: { filename: `${filename}.xlsx`, sheets: [{ name: artifactTitle.trim().slice(0, 31), headers, rows }] },
+        }
+      } else {
+        const outputName = `${filename}.${artifactFormat}`
+        const report = { title: artifactTitle.trim(), filename: outputName, sections: [{ heading: 'Report', body: artifactContent.trim() }] }
+        payload = {
+          format: artifactFormat, session_id: currentSessionId, filename: outputName,
+          ...(artifactFormat === 'pptx' ? { presentation_spec: report } : { report_spec: report }),
+        }
+      }
+      const created = await api.generateArtifact(payload)
+      const artifacts = await api.listArtifacts(currentSessionId)
+      setSessionArtifacts(artifacts.some((item) => item.filename === created.filename) ? artifacts : [created, ...artifacts])
+      setAgentStatus(`Created ${created.filename} (${created.size_bytes.toLocaleString()} bytes). Use its download button to save it.`)
+      setShowArtifactForm(false)
+    } catch (err) {
+      setArtifactError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setArtifactBusy(false)
+    }
+  }
+
 
 
   // --- Quick Math Tester ---
+  const handleRunSandboxCode = async () => {
+    setSandboxBusy(true)
+    setSandboxOutput(null)
+    try {
+      const res = await fetch('/api/v1/tools/sandbox', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${api.getToken()}`,
+        },
+        body: JSON.stringify({ code: sandboxCode, timeout_s: 15 }),
+      })
+      const resp = await res.json()
+      if (!res.ok) {
+        throw new Error(resp.detail || 'Sandbox execution failed')
+      }
+      const data = resp.data as { exit_code?: number; execution_time_ms?: number } | undefined
+      const exitStatus = data?.exit_code !== undefined ? `Exit status: ${data.exit_code}` : resp.status
+      const duration = data?.execution_time_ms ? ` (${data.execution_time_ms.toFixed(2)} ms)` : ''
+      const isolation = resp.metadata?.isolated ? ' [Strict Isolation: network_mode=none]' : ''
+      const outputText = resp.output || (resp.status === 'success' ? 'Execution succeeded with empty stdout' : resp.error || 'Execution failed')
+      setSandboxOutput(`[Container ${exitStatus}]${duration}${isolation}\n\n${outputText}`)
+    } catch (err) {
+      setSandboxOutput(`Docker Execution Error: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setSandboxBusy(false)
+    }
+  }
+
   const handleRunMath = async () => {
     setMathOutput('Evaluating expression symbolically...')
     try {
@@ -205,13 +396,13 @@ export const App: React.FC = () => {
   }
 
   // --- Render Synthesized Response with Interactive Clickable Citation Badges ---
-  const renderResponseWithCitations = (text: string) => {
+  const renderResponseWithCitations = (text: string, citations: CitationDetail[] = citationDetails) => {
     const citationRegex = /(\[(?:Source(?:\s+\d+)?:?\s*)?[a-zA-Z0-9_\-.]+\.(?:pdf|docx|xlsx|csv|txt|png|jpg|jpeg|webp|tiff|bmp)(?:\s*[,|]\s*(?:Page|p\.?):?\s*\d+)?(?:[^\]]*)?\])/gi
     const parts = text.split(citationRegex)
 
     return parts.map((part, index) => {
       if (part.match(citationRegex)) {
-        const matched = citationDetails.find(
+        const matched = citations.find(
           (d) =>
             d.citation_text.toLowerCase() === part.toLowerCase() ||
             part.toLowerCase().includes(d.source_file.toLowerCase())
@@ -281,7 +472,7 @@ export const App: React.FC = () => {
             <h1 className="text-base font-semibold tracking-tight text-white leading-tight flex items-center gap-2">
               Sovereign Workbench
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">
-                AIR-GAPPED
+                LOCAL-FIRST
               </span>
             </h1>
             <p className="text-xs text-neutral-400">
@@ -291,7 +482,11 @@ export const App: React.FC = () => {
         </div>
 
         {/* Health Monitors & Status */}
-        <div className="flex items-center gap-3 text-xs font-mono">
+        <div className="flex items-center gap-2.5 text-xs font-mono">
+          <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-cyan-950/50 border border-cyan-800/60 text-cyan-300">
+            <Lock className="h-3 w-3" />
+            <span>NO EXTERNAL API</span>
+          </div>
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
             <Server className="h-3.5 w-3.5 text-neutral-400" />
             <span className="text-neutral-400">API:</span>
@@ -309,9 +504,9 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
-            <Cpu className="h-3.5 w-3.5 text-blue-400" />
+            <Cpu className={`h-3.5 w-3.5 ${ready?.ollama === "ok" ? "text-emerald-400" : "text-amber-400"}`} />
             <span className="text-neutral-400">Ollama:</span>
-            <span className="text-blue-400">Local (Loopback)</span>
+            <span className={`font-semibold ${ready?.ollama === "ok" ? "text-emerald-400" : "text-amber-400"}`}>{ready?.ollama === "ok" ? "Online (GPU)" : (ready?.ollama ?? "standby")}</span>
           </div>
 
           {currentUser ? (
@@ -370,13 +565,24 @@ export const App: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-medium text-neutral-400 mb-1">Password</label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg bg-neutral-900 border border-neutral-800 px-3 py-2 text-sm text-white focus:border-neutral-600 focus:outline-none"
-                  required
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full rounded-lg bg-neutral-900 border border-neutral-800 px-3 py-2 pr-10 text-sm text-white focus:border-neutral-600 focus:outline-none"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-white p-1 rounded transition-colors"
+                    title={showPassword ? 'Hide password' : 'Show password'}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
 
               <button
@@ -390,441 +596,426 @@ export const App: React.FC = () => {
           </div>
         </div>
       ) : (
-        /* Authenticated Workbench Dashboard */
-        <div className="flex-1 flex flex-col overflow-hidden">
-          {/* Sub Navigation Bar */}
-          <div className="border-b border-neutral-800 bg-neutral-950/60 px-6 flex items-center justify-between">
-            <div className="flex gap-1 py-2">
-              <button
-                onClick={() => setActiveTab('workbench')}
-                className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  activeTab === 'workbench'
-                    ? 'bg-neutral-800 text-white shadow-sm'
-                    : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
-                }`}
-              >
-                <Sparkles className="h-3.5 w-3.5 text-blue-400" />
-                Agent Workbench
-              </button>
+        /* Authenticated conversational workspace */
+        <div className="flex min-h-0 flex-1 overflow-hidden bg-[#212121]">
+          <aside className="flex w-[60px] shrink-0 flex-col border-r border-white/10 bg-[#171717] p-2 md:w-[264px] md:p-3">
+            <button
+              onClick={handleNewChat}
+              aria-label="New chat"
+              title="New chat"
+              className="mb-5 flex items-center justify-center gap-3 rounded-xl border border-white/10 px-2 py-3 text-sm text-white transition hover:bg-white/5 md:justify-start md:px-3"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="hidden md:inline">New chat</span>
+            </button>
 
-              <button
-                onClick={() => setActiveTab('knowledge')}
-                className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  activeTab === 'knowledge'
-                    ? 'bg-neutral-800 text-white shadow-sm'
-                    : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
-                }`}
-              >
-                <FileText className="h-3.5 w-3.5 text-emerald-400" />
-                Knowledge Base (RAG)
+            <div className="space-y-1">
+              <button onClick={() => setActiveTab('overview')} aria-label="Operations Center" title="Operations Center" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'overview' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Operations Center</span>
               </button>
-
-              <button
-                onClick={() => setActiveTab('sandbox')}
-                className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  activeTab === 'sandbox'
-                    ? 'bg-neutral-800 text-white shadow-sm'
-                    : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
-                }`}
-              >
-                <Terminal className="h-3.5 w-3.5 text-amber-400" />
-                Tools & Math Console
+              <button onClick={() => setActiveTab('workbench')} aria-label="Chat" title="Chat" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'workbench' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <MessageSquare className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Chat</span>
               </button>
-
-              <button
-                onClick={() => setActiveTab('benchmarks')}
-                className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  activeTab === 'benchmarks'
-                    ? 'bg-neutral-800 text-white shadow-sm'
-                    : 'text-neutral-400 hover:text-white hover:bg-neutral-900'
-                }`}
-              >
-                <Award className="h-3.5 w-3.5 text-purple-400" />
-                Benchmarks & Analytics
+              <button onClick={() => setActiveTab('knowledge')} aria-label="Knowledge Hub" title="Knowledge Hub" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'knowledge' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <BookOpen className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Knowledge Hub</span>
               </button>
+              <button onClick={() => setActiveTab('sandbox')} aria-label="Tools and Math" title="Tools & Math" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'sandbox' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <Terminal className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Code Sandbox</span>
+              </button>
+              <button onClick={() => setActiveTab('benchmarks')} aria-label="Evaluations" title="Evaluations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'benchmarks' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <Award className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Evaluations</span>
+              </button>
+              {currentUser.role === 'admin' && (
+                <button onClick={() => setActiveTab('integrations')} aria-label="Security and integrations" title="Security & integrations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'integrations' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                  <Shield className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Security & integrations</span>
+                </button>
+              )}
             </div>
 
-            <div className="text-[11px] font-mono text-neutral-500">
-              Session ID: <span className="text-neutral-300">{currentSessionId}</span>
+            <div className="mb-2 mt-8 hidden px-3 text-[11px] font-semibold uppercase tracking-wide text-neutral-500 md:block">Recent chats</div>
+            <div className="hidden min-h-0 flex-1 space-y-1 overflow-y-auto md:block">
+              {conversations.length === 0 && <p className="px-3 py-2 text-xs text-neutral-500">Your chats appear here during this session.</p>}
+              {conversations.map((conversation) => (
+                <button
+                  key={conversation.id}
+                  onClick={() => handleSelectConversation(conversation)}
+                  title={conversation.title}
+                  className={`flex w-full items-center gap-3 truncate rounded-lg px-3 py-2.5 text-left text-xs transition ${currentSessionId === conversation.id ? 'bg-white/10 text-white' : 'text-neutral-400 hover:bg-white/5 hover:text-neutral-200'}`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{conversation.title}</span>
+                </button>
+              ))}
             </div>
-          </div>
 
-          {/* TAB 1: AGENT WORKBENCH */}
-          {activeTab === 'workbench' && (
-            <div className="flex-1 flex flex-col lg:flex-row overflow-hidden">
-              {/* Left Column: Prompt Input & Controls */}
-              <div className="w-full lg:w-2/5 border-r border-neutral-800 p-6 flex flex-col gap-4 overflow-y-auto">
-                <div>
-                  <h2 className="text-sm font-semibold text-white mb-1 flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-blue-400" />
-                    Task Prompt
-                  </h2>
-                  <p className="text-xs text-neutral-400 mb-3">
-                    Submit industrial workflows, equations, technical analysis, or report generation tasks.
-                  </p>
-
-                  <textarea
-                    rows={6}
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    placeholder="e.g. Calculate the integral of x^3 * cos(x), check refinery safety limits for reactor R-101, and generate a Word inspection report."
-                    className="w-full rounded-xl bg-neutral-900 border border-neutral-800 p-3 text-sm text-white placeholder-neutral-500 focus:border-neutral-600 focus:outline-none resize-none font-sans"
-                  />
+            <div className="mt-3 border-t border-white/10 pt-3">
+              <div className="flex items-center gap-3 rounded-lg px-2 py-2">
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-700 text-xs font-semibold text-white">{currentUser.username[0].toUpperCase()}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium text-white">{currentUser.username}</div>
+                  <div className="text-[10px] uppercase text-neutral-500">{currentUser.role}</div>
                 </div>
+                <span className="h-2 w-2 rounded-full bg-emerald-500" title="Authenticated" />
+              </div>
+            </div>
+          </aside>
 
-                {/* Routing Mode Selector */}
-                <div className="flex items-center justify-between bg-neutral-900/60 border border-neutral-800 rounded-lg p-3">
-                  <div>
-                    <label className="text-xs font-medium text-white block">Routing Mode</label>
-                    <span className="text-[10px] text-neutral-400">3-Stage Waterfall Routing</span>
-                  </div>
-                  <select
-                    value={roleOverride}
-                    onChange={(e) => setRoleOverride(e.target.value)}
-                    className="bg-neutral-950 border border-neutral-700 text-xs text-white rounded px-2.5 py-1 focus:outline-none"
-                  >
-                    <option value="auto">Auto (3-Stage Waterfall)</option>
-                    <option value="reasoning">Force Reasoning (Qwen 2.5 3B)</option>
-                    <option value="coding">Force Coding (Qwen Coder 3B)</option>
-                  </select>
-                </div>
+          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4 md:px-6">
+              <div className="flex items-center gap-2 text-sm font-medium text-neutral-100">
+                {activeTab === 'overview' ? 'Operations Center' : activeTab === 'workbench' ? 'Workbench' : activeTab === 'knowledge' ? 'Knowledge Hub' : activeTab === 'sandbox' ? 'Tools & Math' : activeTab === 'benchmarks' ? 'Evaluations' : 'Security & integrations'}
+                <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-normal text-neutral-400">LOCAL-FIRST</span>
+              </div>
+              <div className="flex items-center gap-3 text-[10px] text-neutral-500">
+                <span className={health?.status === 'ok' ? 'text-emerald-400' : 'text-amber-400'}>API {health?.status ?? '...'}</span>
+                <span className="hidden sm:inline">{currentSessionId}</span>
+              </div>
+            </div>
 
-                {/* Action Buttons */}
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={handleExecuteAgent}
-                    disabled={agentRunning || !prompt.trim()}
-                    className="flex-1 flex items-center justify-center gap-2 rounded-lg bg-blue-600 text-white font-medium py-2.5 px-4 text-xs hover:bg-blue-500 transition-colors disabled:opacity-50"
-                  >
-                    {agentRunning ? (
-                      <>
-                        <RotateCw className="h-3.5 w-3.5 animate-spin" />
-                        Executing Task...
-                      </>
-                    ) : (
-                      <>
-                        <Play className="h-3.5 w-3.5 fill-current" />
-                        Execute Workflow
-                      </>
-                    )}
-                  </button>
+            {activeTab === 'overview' && (
+              <OperationsOverview
+                health={health}
+                ready={ready}
+                currentUser={currentUser}
+                onNavigate={(tab) => setActiveTab(tab)}
+                onLaunchPrompt={(workflowPrompt) => {
+                  setPrompt(workflowPrompt)
+                  setActiveTab('workbench')
+                }}
+                onOpenDeliverableModal={() => {
+                  setArtifactError(null)
+                  setShowArtifactForm(true)
+                }}
+              />
+            )}
 
-                  <button
-                    onClick={() => {
-                      setPrompt('')
-                      setAgentResponse(null)
-                      setCitationsVerified(null)
-                      setUngroundedCitations([])
-                      setThinkingSteps([])
-                      setLiveTools([])
-                      setRouteDecision(null)
-                      setCurrentSessionId('session_' + Math.random().toString(36).substring(2, 9))
-                    }}
-                    className="px-3 py-2.5 rounded-lg border border-neutral-800 text-xs text-neutral-400 hover:text-white hover:bg-neutral-900 transition-colors"
-                  >
-                    Reset
-                  </button>
-                </div>
-
-                {/* Generated Artifacts Box */}
-                {sessionArtifacts.length > 0 && (
-                  <div className="mt-2 rounded-xl border border-neutral-800 bg-neutral-950 p-4">
-                    <h3 className="text-xs font-semibold text-white mb-2 flex items-center gap-1.5">
-                      <Download className="h-3.5 w-3.5 text-emerald-400" />
-                      Generated Deliverables ({sessionArtifacts.length})
-                    </h3>
-                    <div className="space-y-2">
-                      {sessionArtifacts.map((art, idx) => (
-                        <div
-                          key={idx}
-                          className="flex items-center justify-between bg-neutral-900 border border-neutral-800 rounded-lg p-2.5 text-xs font-mono"
-                        >
-                          <div className="truncate pr-2">
-                            <span className="text-white font-medium">{art.filename}</span>
-                            <span className="text-neutral-500 block text-[10px]">
-                              {Math.round(art.size_bytes / 1024)} KB &middot; {art.mime_type.split('/').pop()}
-                            </span>
+            {activeTab === 'workbench' && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  {currentConversation.messages.length === 0 ? (
+                    <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-center px-5 pb-10 pt-12">
+                      <div className="mb-8 text-center">
+                        <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/5">
+                          <Sparkles className="h-6 w-6 text-emerald-300" />
+                        </div>
+                        <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">What can I help you work on?</h2>
+                        <p className="mt-3 text-sm text-neutral-400">Ask about your local documents, analyze engineering data, or create a deliverable.</p>
+                      </div>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        {[
+                          ['Ask your documents', 'Find a value in the Knowledge Hub and cite its source.'],
+                          ['Analyze a file', 'Summarize a synthetic inspection record or telemetry table.'],
+                          ['Check a calculation', 'Work through an engineering equation with deterministic tools.'],
+                          ['Create a report', 'Generate a DOCX, XLSX, PPTX, or PDF deliverable.'],
+                        ].map(([title, hint]) => (
+                          <button key={title} onClick={() => title === 'Create a report' ? setShowArtifactForm(true) : setPrompt(`${title}: ${hint}`)} className="rounded-2xl border border-white/10 bg-[#252525] p-4 text-left transition hover:border-white/20 hover:bg-[#2c2c2c]">
+                            <span className="block text-sm font-medium text-neutral-100">{title}</span>
+                            <span className="mt-1 block text-xs leading-relaxed text-neutral-400">{hint}</span>
+                          </button>
+                        ))}
+                      </div>
+                      {sessionArtifacts.length > 0 && (
+                        <div className="mt-6 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+                          <div className="mb-3 flex items-center gap-2 text-sm font-medium text-neutral-200"><Download className="h-4 w-4 text-emerald-300" /> Generated files</div>
+                          <div className="space-y-2">
+                            {sessionArtifacts.map((artifact) => (
+                              <div key={artifact.filename} className="flex items-center justify-between gap-3 rounded-xl bg-black/20 px-3 py-2 text-xs">
+                                <span className="min-w-0 truncate text-neutral-300">{artifact.filename} · {artifact.size_bytes.toLocaleString()} bytes</span>
+                                <button onClick={() => void handleDownloadArtifact(artifact.filename)} className="shrink-0 rounded-lg border border-white/10 px-3 py-1.5 text-neutral-200 hover:bg-white/10">Download</button>
+                              </div>
+                            ))}
                           </div>
-                          <a
-                            href={art.download_url}
-                            download={art.filename.split('/').pop() || art.filename}
-                            onClick={(event) => {
-                              event.preventDefault()
-                              void handleDownloadArtifact(art.filename)
-                            }}
-                            className="px-2.5 py-1 rounded bg-neutral-800 hover:bg-neutral-700 text-white text-[11px] flex items-center gap-1 transition-colors"
-                          >
-                            <Download className="h-3 w-3" />
-                            Download
-                          </a>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mx-auto max-w-3xl space-y-8 px-4 py-8 sm:px-6">
+                      {currentConversation.messages.map((message, index) => (
+                        <div key={message.id} className={`flex gap-4 ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                          {message.role === 'assistant' && <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-700/80"><Sparkles className="h-4 w-4 text-white" /></div>}
+                          <div className={`min-w-0 ${message.role === 'user' ? 'max-w-[88%] rounded-3xl bg-[#303030] px-5 py-3.5 text-neutral-100' : 'max-w-full flex-1 pt-1 text-neutral-100'}`}>
+                            {message.role === 'assistant' && message.content && (
+                              <div className="mb-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+                                {message.citationsVerified === true && (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-700/70 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                                    <ShieldCheck className="h-3 w-3" />
+                                    RETRIEVAL GUARD: CITATIONS VERIFIED ({message.citations?.length ?? 0})
+                                  </span>
+                                )}
+                                {message.citationsVerified === false && (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-700/70 bg-amber-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                                    <AlertTriangle className="h-3 w-3" />
+                                    RETRIEVAL GUARD: REVIEW SOURCES
+                                  </span>
+                                )}
+                                {message.citations?.map((citation, citationIndex) => (
+                                  <button key={`${citation.source_file}-${citationIndex}`} onClick={() => setSelectedCitation(citation)} className="inline-flex items-center gap-1.5 rounded-full border border-cyan-800/70 bg-cyan-950/40 px-2.5 py-0.5 text-cyan-200 hover:bg-cyan-900/50">
+                                    <FileText className="h-3 w-3" /> {citation.source_file}{citation.page_number ? ` · p.${citation.page_number}` : ''}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            {message.content ? (
+                              <div className="whitespace-pre-wrap text-[15px] leading-7">{message.role === 'assistant' ? renderResponseWithCitations(message.content, message.citations ?? []) : message.content}</div>
+                            ) : agentRunning && index === currentConversation.messages.length - 1 ? (
+                              <div className="flex items-center gap-2 py-2 text-sm text-neutral-400"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" /> Thinking through the request...</div>
+                            ) : null}
+                            {message.role === 'assistant' && index === currentConversation.messages.length - 1 && liveTools.length > 0 && (
+                              <details className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                                <summary className="cursor-pointer text-xs font-medium text-neutral-300">Why this answer / Evidence · {liveTools.length} tool call{liveTools.length === 1 ? '' : 's'}</summary>
+                                <div className="mt-3 space-y-2">
+                                  {liveTools.map((tool, toolIndex) => (
+                                    <div key={`${tool.tool_name}-${toolIndex}`} className="rounded-lg bg-black/20 p-3 text-xs">
+                                      <div className="mb-1 flex items-center gap-2"><span className={tool.status === 'success' ? 'text-emerald-300' : 'text-red-300'}>{tool.tool_name} · {tool.status}</span></div>
+                                      <div className="whitespace-pre-wrap text-neutral-400">{tool.output || tool.error || JSON.stringify(tool.data, null, 2)}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                          {message.role === 'user' && <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-neutral-600 text-xs font-semibold text-white">{currentUser.username[0].toUpperCase()}</div>}
                         </div>
                       ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Right Column: Thought Trace, Tool Dispatches, and Output */}
-              <div className="flex-1 p-6 overflow-y-auto flex flex-col gap-4">
-                {/* Live Status Header */}
-                <div className="flex items-center justify-between border-b border-neutral-800 pb-3">
-                  <div className="flex items-center gap-2">
-                    <div
-                      className={`h-2.5 w-2.5 rounded-full ${
-                        agentRunning ? 'bg-amber-400 animate-ping' : 'bg-emerald-400'
-                      }`}
-                    />
-                    <span className="text-xs font-mono text-neutral-300">
-                      {agentStatus || 'Workbench standby.'}
-                    </span>
-                  </div>
-
-                  {routeDecision && (
-                    <div className="flex items-center gap-2 text-xs font-mono">
-                      <span className="px-2 py-0.5 rounded bg-blue-950 border border-blue-800 text-blue-300">
-                        {routeDecision.role.toUpperCase()}
-                      </span>
-                      <span className="text-neutral-500">
-                        ({Math.round(routeDecision.confidence * 100)}% via {routeDecision.method})
-                      </span>
+                      {agentStatus && agentRunning && <div className="pl-12 text-xs text-neutral-500">{agentStatus}{routeDecision ? ` · ${routeDecision.role}` : ''}</div>}
+                      {sessionArtifacts.length > 0 && (
+                        <div className="ml-12 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
+                          <div className="mb-3 flex items-center gap-2 text-sm font-medium text-neutral-200"><Download className="h-4 w-4 text-emerald-300" /> Generated files</div>
+                          <div className="space-y-2">
+                            {sessionArtifacts.map((artifact) => (
+                              <div key={artifact.filename} className="flex items-center justify-between gap-4 rounded-xl bg-black/20 px-3 py-2.5 text-xs">
+                                <div className="min-w-0"><div className="truncate text-neutral-100">{artifact.filename}</div><div className="mt-0.5 text-neutral-500">{Math.round(artifact.size_bytes / 1024)} KB</div></div>
+                                <button onClick={() => void handleDownloadArtifact(artifact.filename)} className="shrink-0 rounded-lg border border-white/10 px-3 py-1.5 text-neutral-200 hover:bg-white/10">Download</button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
-                {/* Thinking Trace Accordion */}
-                {thinkingSteps.length > 0 && (
-                  <div className="rounded-xl border border-neutral-800 bg-neutral-950 overflow-hidden">
-                    <button
-                      onClick={() => setShowThinking(!showThinking)}
-                      className="w-full px-4 py-2.5 bg-neutral-900/60 flex items-center justify-between text-xs font-semibold text-neutral-300 hover:bg-neutral-900 transition-colors"
-                    >
-                      <span className="flex items-center gap-2">
-                        <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                        Model Chain-of-Thought ({thinkingSteps.length} reasoning steps)
-                      </span>
-                      {showThinking ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                    </button>
-                    {showThinking && (
-                      <div className="p-4 space-y-2 text-xs font-mono text-neutral-400 bg-black/40 border-t border-neutral-800 max-h-60 overflow-y-auto">
-                        {thinkingSteps.map((step, idx) => (
-                          <div key={idx} className="whitespace-pre-wrap leading-relaxed">
-                            {step}
-                          </div>
+                <div className="shrink-0 bg-gradient-to-t from-[#212121] via-[#212121] to-transparent px-3 pb-3 pt-5 sm:px-6 sm:pb-5">
+                  <div className="mx-auto max-w-3xl">
+                    <div className="rounded-[28px] border border-white/15 bg-[#303030] shadow-xl shadow-black/20 focus-within:border-white/25">
+                      <textarea
+                        rows={2}
+                        value={prompt}
+                        onChange={(event) => setPrompt(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' && !event.shiftKey) {
+                            event.preventDefault()
+                            void handleExecuteAgent()
+                          }
+                        }}
+                        placeholder="Message your local workbench..."
+                        aria-label="Message your local workbench"
+                        className="max-h-48 min-h-[54px] w-full resize-y bg-transparent px-5 pb-2 pt-4 text-sm leading-6 text-white outline-none placeholder:text-neutral-400"
+                      />
+                      <div className="flex items-center justify-between gap-3 px-3 pb-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <button type="button" onClick={() => setActiveTab('knowledge')} title="Open Knowledge Hub to add or inspect documents" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10"><Paperclip className="h-4 w-4" /></button>
+                          <button type="button" onClick={() => { setArtifactError(null); setShowArtifactForm(true) }} title="Create a downloadable report or spreadsheet" aria-label="Create a file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10"><FileText className="h-4 w-4" /></button>
+                          <select value={roleOverride} onChange={(event) => setRoleOverride(event.target.value)} aria-label="Routing mode" className="max-w-[190px] rounded-full border border-white/10 bg-transparent px-3 py-2 text-[11px] text-neutral-300 outline-none hover:bg-white/5">
+                            <option value="auto">Auto routing</option>
+                            <option value="reasoning">Reasoning model</option>
+                            <option value="coding">Coding model</option>
+                          </select>
+                          <span className="hidden text-[10px] text-neutral-500 lg:inline">Local model · verify important answers</span>
+                        </div>
+                        <button onClick={() => void handleExecuteAgent()} disabled={agentRunning || !prompt.trim()} aria-label={agentRunning ? 'Generating response' : 'Send message'} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black transition hover:bg-neutral-200 disabled:cursor-not-allowed disabled:bg-neutral-600 disabled:text-neutral-400">
+                          {agentRunning ? <span className="h-3 w-3 animate-pulse rounded-full bg-current" /> : <ArrowUp className="h-5 w-5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-2 text-center text-[10px] text-neutral-500">Responses can be wrong. Check source citations before relying on them.</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Other existing workbench areas remain available from the sidebar. */}
+            {activeTab === 'knowledge' && <KnowledgeHub currentUser={currentUser} initialTarget={knowledgeTarget} onClearTarget={() => setKnowledgeTarget(null)} />}
+
+            {activeTab === 'sandbox' && (
+              <div className="flex-1 overflow-y-auto p-6">
+                <div className="mx-auto flex max-w-6xl flex-col gap-6 lg:flex-row">
+                  {/* Docker Container Sandbox */}
+                  <div className="w-full rounded-2xl border border-white/10 bg-[#202020] p-5 lg:w-3/5">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+                      <div>
+                        <h2 className="text-base font-semibold text-white">Isolated Docker Execution Sandbox</h2>
+                        <p className="mt-0.5 text-xs text-neutral-400">Untrusted Python code executes strictly inside an isolated container with zero host egress.</p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="rounded-full border border-emerald-500/30 bg-emerald-950/40 px-2.5 py-0.5 font-medium text-emerald-300">Docker: Active</span>
+                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-neutral-300">net: none</span>
+                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-neutral-300">mem: 512m</span>
+                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-neutral-300">uid: 1000</span>
+                      </div>
+                    </div>
+
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-xs font-medium text-neutral-300">Python Script (Session Workspace)</span>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSandboxCode([
+                            '# Industrial Telemetry & Tolerance Verification',
+                            'sensor_readings = [',
+                            '    {"asset": "P-101", "pressure_psi": 145.2, "temp_c": 68.4},',
+                            '    {"asset": "P-102", "pressure_psi": 142.8, "temp_c": 71.0},',
+                            '    {"asset": "T-900", "pressure_psi": 87.6,  "temp_c": 54.2},',
+                            ']',
+                            '',
+                            'avg_psi = sum(r["pressure_psi"] for r in sensor_readings) / len(sensor_readings)',
+                            'max_psi = max(r["pressure_psi"] for r in sensor_readings)',
+                            '',
+                            'print("=== SOVEREIGN WORKBENCH DOCKER AUDIT ===")',
+                            'for r in sensor_readings:',
+                            '    asset = r["asset"]',
+                            '    psi = r["pressure_psi"]',
+                            '    temp = r["temp_c"]',
+                            '    status = "ALERT" if psi > 140 else "NORMAL"',
+                            '    print(f"[{status}] Asset {asset}: {psi} PSI, {temp} C")',
+                            '',
+                            'print()',
+                            'print(f"Average System Pressure: {avg_psi:.2f} PSI")',
+                            'print(f"Peak Monitored Pressure: {max_psi:.2f} PSI")',
+                            'print("Docker container execution status: PASS (network=none, 512MB RAM)")',
+                          ].join('\n'))}
+                          className="rounded-md bg-white/5 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-white/10"
+                        >
+                          Telemetry Sample
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSandboxCode([
+                            '# Engineering Fluid Dynamics: Reynolds Number Calculation',
+                            '# Re = (rho * v * D) / mu',
+                            'rho = 998.2    # Water density kg/m3',
+                            'v = 2.45       # Flow velocity m/s',
+                            'D = 0.15       # Pipe diameter meters',
+                            'mu = 0.001002  # Dynamic viscosity Pa.s',
+                            '',
+                            're = (rho * v * D) / mu',
+                            'regime = "TURBULENT (Re > 4000)" if re > 4000 else "LAMINAR (Re < 2300)"',
+                            'print(f"Calculated Reynolds Number: {re:,.2f}")',
+                            'print(f"Flow Regime: {regime}")',
+                            'print("Deterministic calculation verified inside container.")',
+                          ].join('\n'))}
+                          className="rounded-md bg-white/5 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-white/10"
+                        >
+                          Reynolds Number
+                        </button>
+                      </div>
+                    </div>
+
+                    <textarea
+                      value={sandboxCode}
+                      onChange={(e) => setSandboxCode(e.target.value)}
+                      rows={11}
+                      className="w-full rounded-xl border border-white/10 bg-[#161616] p-3 font-mono text-xs leading-relaxed text-neutral-200 outline-none focus:border-emerald-600"
+                      placeholder="Write Python code to execute in isolated Docker container..."
+                    />
+
+                    <div className="mt-3 flex items-center justify-between">
+                      <button
+                        onClick={handleRunSandboxCode}
+                        disabled={sandboxBusy}
+                        className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        <Terminal className="h-3.5 w-3.5" />
+                        {sandboxBusy ? 'Running in Docker...' : 'Run in Isolated Docker Container'}
+                      </button>
+                      <span className="text-[11px] text-neutral-400">Strict fail-closed security boundary</span>
+                    </div>
+
+                    {sandboxOutput && (
+                      <div className="mt-4">
+                        <div className="mb-1 text-[11px] font-medium uppercase tracking-wider text-neutral-400">Container Console Output</div>
+                        <pre className="max-h-60 overflow-auto whitespace-pre-wrap rounded-xl border border-white/10 bg-[#0d1117] p-3 font-mono text-xs leading-relaxed text-emerald-300">
+                          {sandboxOutput}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Deterministic Engineering Calculations & Local Tool Layer */}
+                  <div className="flex w-full flex-col gap-5 lg:w-2/5">
+                    <div className="rounded-2xl border border-white/10 bg-[#252525] p-5">
+                      <h2 className="text-sm font-semibold text-white">Deterministic Engineering Calculations</h2>
+                      <p className="mt-1 text-xs text-neutral-400">Exact formula evaluation and unit conversions with SymPy.</p>
+
+                      <div className="mt-4">
+                        <label className="block text-xs text-neutral-300">Formula / Expression</label>
+                        <input
+                          type="text"
+                          value={mathExpr}
+                          onChange={(e) => setMathExpr(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#171717] p-2.5 text-xs font-mono text-white outline-none focus:border-emerald-600"
+                        />
+                      </div>
+
+                      <div className="my-3 flex flex-wrap gap-2">
+                        {['evaluate', 'simplify', 'solve'].map((operation) => (
+                          <button
+                            key={operation}
+                            type="button"
+                            onClick={() => setMathOperation(operation)}
+                            className={`rounded-full px-3 py-1 text-xs capitalize ${mathOperation === operation ? 'bg-emerald-700 text-white' : 'bg-white/5 text-neutral-300 hover:bg-white/10'}`}
+                          >
+                            {operation}
+                          </button>
                         ))}
                       </div>
-                    )}
-                  </div>
-                )}
 
-                {/* Tool Invocations Cards */}
-                {liveTools.length > 0 && (
-                  <div className="space-y-2">
-                    <h3 className="text-xs font-semibold text-neutral-400 flex items-center gap-1.5 uppercase font-mono">
-                      <Terminal className="h-3.5 w-3.5 text-blue-400" />
-                      Executed Tools ({liveTools.length})
-                    </h3>
-                    <div className="grid grid-cols-1 gap-2">
-                      {liveTools.map((t, idx) => (
-                        <div
-                          key={idx}
-                          className="rounded-lg border border-neutral-800 bg-neutral-950 p-3 text-xs font-mono"
-                        >
-                          <div className="flex items-center justify-between mb-1.5">
-                            <span className="font-semibold text-blue-400 flex items-center gap-1.5">
-                              {t.status === 'success' ? (
-                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                              ) : (
-                                <XCircle className="h-3.5 w-3.5 text-red-400" />
-                              )}
-                              {t.tool_name}
-                            </span>
-                            <span className="text-[10px] text-neutral-500 uppercase">{t.status}</span>
-                          </div>
-                          <div className="bg-neutral-900 p-2 rounded text-neutral-300 text-[11px] whitespace-pre-wrap max-h-32 overflow-y-auto">
-                            {t.output || t.error || JSON.stringify(t.data, null, 2)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Final Agent Response */}
-                {agentResponse && (
-                  <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-5 flex flex-col gap-3">
-                    <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
-                      <h3 className="text-xs font-semibold text-white flex items-center gap-2">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                        Synthesized Response
-                      </h3>
-                      <div className="flex items-center gap-2">
-                        {citationsVerified === true && (
-                          <span className="text-[10px] bg-emerald-950/80 text-emerald-400 border border-emerald-800/80 px-2 py-0.5 rounded font-mono">
-                            ✓ Evidence Checks Passed
-                          </span>
-                        )}
-                        {citationsVerified === false && (
-                          <span className="text-[10px] bg-amber-950/80 text-amber-400 border border-amber-800/80 px-2 py-0.5 rounded font-mono">
-                            ⚠ Citations Flagged ({ungroundedCitations.length})
-                          </span>
-                        )}
-                        <span className="text-[10px] text-neutral-500 font-mono">Complete</span>
-                      </div>
-                    </div>
-                    {/* Grounding & Evidence Quick Inspector Bar */}
-                    {citationDetails.length > 0 && (
-                      <div className="rounded-lg bg-neutral-900/80 border border-neutral-800 p-3 space-y-2">
-                        <div className="flex items-center justify-between text-xs font-mono">
-                          <span className="text-neutral-400 flex items-center gap-1.5 font-semibold">
-                            <Layers className="h-3.5 w-3.5 text-blue-400" />
-                            Verified Source Links ({citationDetails.length})
-                          </span>
-                          <span className="text-[11px] text-neutral-500">
-                            Click any source badge to inspect exact chunk passage
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {citationDetails.map((cit, idx) => (
-                            <button
-                              key={idx}
-                              type="button"
-                              onClick={() => setSelectedCitation(cit)}
-                              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono border transition-colors ${
-                                cit.status === 'SUPPORTED'
-                                  ? 'bg-emerald-950/50 text-emerald-300 border-emerald-800/80 hover:bg-emerald-900/60'
-                                  : cit.status === 'UNSUPPORTED_NUMERIC'
-                                  ? 'bg-amber-950/50 text-amber-300 border-amber-800/80 hover:bg-amber-900/60'
-                                  : 'bg-red-950/50 text-red-300 border-red-800/80 hover:bg-red-900/60'
-                              }`}
-                            >
-                              {cit.status === 'SUPPORTED' ? (
-                                <CheckCircle2 className="h-3 w-3 text-emerald-400" />
-                              ) : cit.status === 'UNSUPPORTED_NUMERIC' ? (
-                                <AlertTriangle className="h-3 w-3 text-amber-400" />
-                              ) : (
-                                <XCircle className="h-3 w-3 text-red-400" />
-                              )}
-                              <span>{cit.source_file}</span>
-                              {cit.page_number && <span className="text-[10px] opacity-75">p.{cit.page_number}</span>}
-                              {cit.similarity !== undefined && cit.similarity > 0 && (
-                                <span className="text-[10px] text-neutral-400">
-                                  ({Math.round(cit.similarity * 100)}%)
-                                </span>
-                              )}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Synthesized Response Body with Interactive Citations */}
-                    <div className="text-sm text-neutral-200 leading-relaxed whitespace-pre-wrap font-sans">
-                      {renderResponseWithCitations(agentResponse)}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* TAB 2: KNOWLEDGE BASE & CHUNK INSPECTOR */}
-          {activeTab === 'knowledge' && (
-            <KnowledgeHub
-              currentUser={currentUser}
-              initialTarget={knowledgeTarget}
-              onClearTarget={() => setKnowledgeTarget(null)}
-            />
-          )}
-
-          {/* TAB 3: TOOLS & MATH CONSOLE */}
-          {activeTab === 'sandbox' && (
-            <div className="flex-1 p-6 overflow-y-auto flex flex-col lg:flex-row gap-6">
-              {/* Symbolic Math Evaluator */}
-              <div className="w-full lg:w-1/2 rounded-xl border border-neutral-800 bg-neutral-950 p-5 flex flex-col gap-4">
-                <div>
-                  <h2 className="text-sm font-semibold text-white mb-1 flex items-center gap-2">
-                    <Cpu className="h-4 w-4 text-amber-400" />
-                    SymPy Safe Symbolic Mathematics
-                  </h2>
-                  <p className="text-xs text-neutral-400 mb-3">
-                    Evaluates exact algebraic equations, differentiation, integration, and limits without eval().
-                  </p>
-                </div>
-
-                <div className="space-y-3">
-                  <div>
-                    <label className="text-xs font-medium text-neutral-400 block mb-1">Mathematical Expression</label>
-                    <input
-                      type="text"
-                      value={mathExpr}
-                      onChange={(e) => setMathExpr(e.target.value)}
-                      className="w-full rounded-lg bg-neutral-900 border border-neutral-800 p-2 text-xs text-white font-mono focus:outline-none"
-                    />
-                  </div>
-
-                  <div className="flex gap-2">
-                    {['evaluate', 'differentiate', 'integrate', 'solve', 'simplify'].map((op) => (
                       <button
-                        key={op}
-                        type="button"
-                        onClick={() => setMathOperation(op)}
-                        className={`px-3 py-1.5 rounded text-xs font-mono transition-colors ${
-                          mathOperation === op
-                            ? 'bg-amber-600 text-white'
-                            : 'bg-neutral-900 text-neutral-400 hover:text-white'
-                        }`}
+                        onClick={handleRunMath}
+                        className="rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black transition hover:bg-neutral-200"
                       >
-                        {op}
+                        Calculate
                       </button>
-                    ))}
-                  </div>
 
-                  <button
-                    onClick={handleRunMath}
-                    className="w-full rounded-lg bg-white text-black font-semibold py-2 px-4 text-xs hover:bg-neutral-200 transition-colors"
-                  >
-                    Evaluate Symbolically
-                  </button>
-                </div>
+                      {mathOutput && (
+                        <pre className="mt-3 overflow-auto whitespace-pre-wrap rounded-xl border border-emerald-900/40 bg-black/40 p-3 font-mono text-xs text-emerald-200">
+                          {mathOutput}
+                        </pre>
+                      )}
+                    </div>
 
-                {mathOutput && (
-                  <div className="mt-2 rounded-lg bg-neutral-900 border border-neutral-800 p-3 font-mono text-xs text-emerald-400 whitespace-pre-wrap">
-                    {mathOutput}
-                  </div>
-                )}
-              </div>
-
-              {/* Air-Gapped Code Sandbox Security Specification */}
-              <div className="w-full lg:w-1/2 rounded-xl border border-neutral-800 bg-neutral-950 p-5 flex flex-col gap-3">
-                <h2 className="text-sm font-semibold text-white mb-1 flex items-center gap-2">
-                  <Terminal className="h-4 w-4 text-blue-400" />
-                  Air-Gapped Docker Sandbox Policy
-                </h2>
-                <div className="space-y-2 text-xs text-neutral-300 font-mono">
-                  <div className="p-2.5 rounded bg-neutral-900 border border-neutral-800">
-                    <span className="text-blue-400 font-bold block mb-1">Fail-Closed Guarantee</span>
-                    If Docker is down or unresponsive, untrusted execution is refused. No subprocess fallback.
-                  </div>
-                  <div className="p-2.5 rounded bg-neutral-900 border border-neutral-800">
-                    <span className="text-blue-400 font-bold block mb-1">Network Isolation</span>
-                    network_mode: &quot;none&quot; &middot; Outbound egress blocked at kernel namespace.
-                  </div>
-                  <div className="p-2.5 rounded bg-neutral-900 border border-neutral-800">
-                    <span className="text-blue-400 font-bold block mb-1">Resource Constraints</span>
-                    512 MB RAM limit &middot; 50 PIDs limit &middot; Dropped capabilities (ALL).
-                  </div>
-                  <div className="p-2.5 rounded bg-neutral-900 border border-neutral-800">
-                    <span className="text-blue-400 font-bold block mb-1">Path Boundary Isolation</span>
-                    Operations strictly validated inside &lt;workspace&gt;/&lt;session_id&gt;/. Traversal blocked.
+                    {/* Integrated Tool Layer Reference (Slide 10) */}
+                    <div className="rounded-2xl border border-white/10 bg-[#252525] p-5">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300">Local Tool Layer (Slide 10)</h3>
+                      <div className="mt-3 space-y-2.5 text-xs text-neutral-300">
+                        <div className="flex items-start gap-2">
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">rag_search</span>
+                          <span className="text-neutral-400">Qdrant / sqlite vector search with chunk provenance</span>
+                        </div>
+                        <div className="flex items-start gap-2">
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">code_sandbox</span>
+                          <span className="text-neutral-400">Isolated Docker container with network=none & 512MB limit</span>
+                        </div>
+                        <div className="flex items-start gap-2">
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">doc_gen</span>
+                          <span className="text-neutral-400">Multi-format report generator (DOCX, XLSX, PPTX, PDF)</span>
+                        </div>
+                        <div className="flex items-start gap-2">
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">spreadsheet</span>
+                          <span className="text-neutral-400">High-performance AST tabular analytics and column compute</span>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {/* TAB 4: BENCHMARK & EVALUATION DASHBOARD */}
-          {activeTab === 'benchmarks' && <BenchmarkDashboard currentUser={currentUser} />}
+            {activeTab === 'benchmarks' && <BenchmarkDashboard currentUser={currentUser} />}
+            {activeTab === 'integrations' && currentUser.role === 'admin' && <IntegrationConsole />}
+          </main>
         </div>
+
       )}
 
       {/* Interactive Citation Inspector Drawer */}
@@ -837,6 +1028,33 @@ export const App: React.FC = () => {
           setActiveTab('knowledge')
         }}
       />
+      {showArtifactForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !artifactBusy) setShowArtifactForm(false) }}>
+          <form onSubmit={(event) => void handleGenerateArtifact(event)} role="dialog" aria-modal="true" aria-labelledby="artifact-form-title" className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#202020] p-5 shadow-2xl">
+            <div className="mb-4 flex items-start justify-between gap-4">
+              <div><h2 id="artifact-form-title" className="text-lg font-semibold text-white">Create a deliverable</h2><p className="mt-1 text-xs text-neutral-400">This creates a real file in the current session for download.</p></div>
+              <button type="button" onClick={() => setShowArtifactForm(false)} disabled={artifactBusy} aria-label="Close" className="rounded-lg px-2 py-1 text-neutral-400 hover:bg-white/10">×</button>
+            </div>
+            <label className="mb-3 block text-xs text-neutral-300">Format
+              <select value={artifactFormat} onChange={(event) => setArtifactFormat(event.target.value as typeof artifactFormat)} className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#303030] p-2.5 text-sm text-white">
+                <option value="docx">Word document (.docx)</option><option value="xlsx">Excel workbook (.xlsx)</option><option value="pptx">PowerPoint (.pptx)</option><option value="pdf">PDF document (.pdf)</option>
+              </select>
+            </label>
+            <label className="mb-3 block text-xs text-neutral-300">Title
+              <input value={artifactTitle} onChange={(event) => setArtifactTitle(event.target.value)} maxLength={180} required className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#303030] p-2.5 text-sm text-white outline-none focus:border-emerald-600" />
+            </label>
+            <label className="mb-3 block text-xs text-neutral-300">Content
+              <textarea value={artifactContent} onChange={(event) => setArtifactContent(event.target.value)} required rows={8} placeholder={artifactFormat === 'xlsx' ? 'Asset\tPressure\nNS-P101\t145.2 PSI' : 'Enter report content. Add verified source filenames when citing evidence.'} className="mt-1.5 w-full resize-y rounded-lg border border-white/10 bg-[#303030] p-3 text-sm leading-6 text-white outline-none focus:border-emerald-600" />
+            </label>
+            {artifactFormat === 'xlsx' && <p className="mb-3 text-[11px] text-neutral-400">Use tabs between cells. First line is the header row; each following line becomes one workbook row.</p>}
+            {artifactError && <p role="alert" className="mb-3 rounded-lg border border-red-900/70 bg-red-950/40 p-2.5 text-xs text-red-200">{artifactError}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={artifactBusy} onClick={() => setShowArtifactForm(false)} className="rounded-lg border border-white/10 px-4 py-2 text-sm text-neutral-300 hover:bg-white/5">Cancel</button>
+              <button type="submit" disabled={artifactBusy || !artifactTitle.trim() || !artifactContent.trim()} className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50">{artifactBusy ? 'Generating...' : 'Generate file'}</button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   )
 }

@@ -1307,12 +1307,12 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
                 <label className="block text-neutral-300 font-medium mb-1">Select File</label>
                 <input
                   type="file"
-                  accept=".pdf,.docx,.doc,.xlsx,.csv,.txt,.md,.json,.py,.sql,.yaml,.yml"
+                  accept=".pdf,.docx,.doc,.xlsx,.csv,.txt,.md,.json,.py,.sql,.yaml,.yml,.png,.jpg,.jpeg,.webp,.tiff,.bmp"
                   onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                   className="w-full text-xs text-neutral-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-neutral-800 file:text-white hover:file:bg-neutral-700 cursor-pointer"
                 />
                 <p className="text-[10px] text-neutral-500 mt-1">
-                  Supported: PDF, DOCX, XLSX, CSV, TXT, MD, Python, JSON, SQL, YAML.
+                  Supported: PDF, DOCX, XLSX, CSV, TXT, MD, Python, JSON, SQL, YAML, and common image formats.
                 </p>
               </div>
 
