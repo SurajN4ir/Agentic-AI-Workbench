@@ -570,13 +570,12 @@ class CitationValidator:
                     )
                 ):
                     continue
-                if len(verified) > 0 and len(self._claim_tokens(sentence)) < 6:
-                    continue
-                if len(self._claim_tokens(sentence)) >= 4 and not verified:
+                claim_tokens = self._claim_tokens(sentence)
+                if len(claim_tokens) >= 3 or self.extract_numbers(sentence):
                     audit_flags.append("UNCITED_RAG_CLAIM: a substantive answer sentence has no source citation")
 
         is_valid = not ungrounded and not any(
-            flag.startswith(("UNCITED_RAG_RESPONSE", "EMPTY_RETRIEVAL_ABSTENTION"))
+            flag.startswith(("UNCITED_RAG_RESPONSE", "EMPTY_RETRIEVAL_ABSTENTION", "UNCITED_RAG_CLAIM"))
             for flag in audit_flags
         )
 
