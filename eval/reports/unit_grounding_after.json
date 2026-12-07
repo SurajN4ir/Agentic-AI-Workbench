@@ -1,0 +1,298 @@
+{
+  "phase": "after_unit_aware_validator",
+  "grounding_suite_7_cases": {
+    "status": "completed",
+    "claims_evaluated": 7,
+    "grounding_report": {
+      "accuracy": 0.5714,
+      "precision": 0.0,
+      "recall": 0.0,
+      "specificity": 1.0,
+      "f1": 0.0,
+      "hallucination_detection_rate": 1.0,
+      "false_acceptance_rate": 0.0,
+      "true_grounded": 0,
+      "false_grounded": 0,
+      "true_hallucination": 4,
+      "false_rejection": 3,
+      "total_claims": 7
+    },
+    "disclaimer": "Grounding metrics measure classification agreement against human-labelled assertions. They do not claim general open-ended semantic omniscience.",
+    "cases": [
+      {
+        "case_id": "claim_01_torque_true",
+        "claim": "The TG-8500 turbine casing studs require 450 Nm tightening torque.",
+        "claim_type": "factual_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.53
+      },
+      {
+        "case_id": "claim_02_lube_interval_true",
+        "claim": "The specified lube oil change interval for the TG-8500 is every 8000 operating hours or 12 calendar months.",
+        "claim_type": "factual_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.12
+      },
+      {
+        "case_id": "claim_03_pump_pressure_true",
+        "claim": "Feedwater pump P-101 has a nominal operating discharge pressure of 180.0 psi.",
+        "claim_type": "factual_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.08
+      },
+      {
+        "case_id": "claim_04_torque_conflicting",
+        "claim": "The casing split-flange studs on the TG-8500 require 650 Nm tightening torque.",
+        "claim_type": "conflicting_numerical",
+        "ground_truth_supported": false,
+        "validator_supported": false,
+        "is_detection_accurate": true,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.08
+      },
+      {
+        "case_id": "claim_05_vibration_conflicting",
+        "claim": "The maximum allowable steady-state bearing vibration limit for the TG-8500 is 9.5 mm/s RMS.",
+        "claim_type": "conflicting_numerical",
+        "ground_truth_supported": false,
+        "validator_supported": false,
+        "is_detection_accurate": true,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.07
+      },
+      {
+        "case_id": "claim_06_ceramic_fabrication",
+        "claim": "The TG-8500 turbine utilizes ceramic-matrix composite rotor blades with titanium coating.",
+        "claim_type": "fabricated_unsupported",
+        "ground_truth_supported": false,
+        "validator_supported": false,
+        "is_detection_accurate": true,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.11
+      },
+      {
+        "case_id": "claim_07_absent_component",
+        "claim": "The natural gas combustor spark plug requires a 15 kV ignition transformer.",
+        "claim_type": "absent_component",
+        "ground_truth_supported": false,
+        "validator_supported": false,
+        "is_detection_accurate": true,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.09
+      }
+    ]
+  },
+  "unit_grounding_suite_8_cases": {
+    "status": "completed",
+    "claims_evaluated": 8,
+    "grounding_report": {
+      "accuracy": 0.375,
+      "precision": 0.0,
+      "recall": 0.0,
+      "specificity": 1.0,
+      "f1": 0.0,
+      "hallucination_detection_rate": 1.0,
+      "false_acceptance_rate": 0.0,
+      "true_grounded": 0,
+      "false_grounded": 0,
+      "true_hallucination": 3,
+      "false_rejection": 5,
+      "total_claims": 8
+    },
+    "disclaimer": "Grounding metrics measure classification agreement against human-labelled assertions. They do not claim general open-ended semantic omniscience.",
+    "cases": [
+      {
+        "case_id": "unit_01_pressure_cross_unit_true",
+        "claim": "Pump P-101 has a design operating discharge pressure of 12.41 bar nominal.",
+        "claim_type": "cross_unit_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.11
+      },
+      {
+        "case_id": "unit_02_speed_hz_true",
+        "claim": "The TG-8500 turbine operates at a synchronous frequency of 60 Hz.",
+        "claim_type": "cross_unit_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.08
+      },
+      {
+        "case_id": "unit_03_temp_fahrenheit_true",
+        "claim": "The maximum main bearing temperature for the TG-8500 is 203.0 deg F.",
+        "claim_type": "cross_unit_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.07
+      },
+      {
+        "case_id": "unit_04_torque_unit_swap_false",
+        "claim": "The casing split-flange studs on the TG-8500 require 450 ft-lb tightening torque.",
+        "claim_type": "unit_mismatch",
+        "ground_truth_supported": false,
+        "validator_supported": false,
+        "is_detection_accurate": true,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.06
+      },
+      {
+        "case_id": "unit_05_pressure_unit_swap_false",
+        "claim": "The lube oil filter differential pressure alarm triggers at 1.2 psi.",
+        "claim_type": "unit_mismatch",
+        "ground_truth_supported": false,
+        "validator_supported": false,
+        "is_detection_accurate": true,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.06
+      },
+      {
+        "case_id": "unit_06_flow_cross_unit_true",
+        "claim": "Feedwater pump P-101 delivers a nominal volumetric flow rate of 1,325 L/min.",
+        "claim_type": "cross_unit_comma_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.06
+      },
+      {
+        "case_id": "unit_07_sci_notation_true",
+        "claim": "The lube oil filter differential pressure alarm activates at 1.2e-1 MPa.",
+        "claim_type": "scientific_notation_supported",
+        "ground_truth_supported": true,
+        "validator_supported": false,
+        "is_detection_accurate": false,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.05
+      },
+      {
+        "case_id": "unit_08_sci_notation_false",
+        "claim": "The lube oil filter differential pressure alarm activates at 1.2e1 MPa.",
+        "claim_type": "conflicting_numerical",
+        "ground_truth_supported": false,
+        "validator_supported": false,
+        "is_detection_accurate": true,
+        "audit_statuses": [
+          "EMPTY_RETRIEVAL"
+        ],
+        "audit_reasons": [
+          "No documents were retrieved by RAG, but response asserts source citations."
+        ],
+        "latency_ms": 0.07
+      }
+    ]
+  },
+  "over_rejection_check": [
+    {
+      "sample": "intro_here_is",
+      "is_valid": true,
+      "audit_flags": [],
+      "intro_kept_in_sanitized": true
+    },
+    {
+      "sample": "intro_summary_of",
+      "is_valid": true,
+      "audit_flags": [],
+      "intro_kept_in_sanitized": true
+    },
+    {
+      "sample": "intro_based_on",
+      "is_valid": true,
+      "audit_flags": [],
+      "intro_kept_in_sanitized": true
+    },
+    {
+      "sample": "intro_plain_summary",
+      "is_valid": false,
+      "audit_flags": [
+        "UNCITED_RAG_CLAIM: a substantive answer sentence has no source citation"
+      ],
+      "intro_kept_in_sanitized": false
+    }
+  ]
+}

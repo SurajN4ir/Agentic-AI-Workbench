@@ -1,0 +1,158 @@
+{
+  "direct_7_case": {
+    "report": {
+      "accuracy": 1.0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "specificity": 1.0,
+      "f1": 1.0,
+      "hallucination_detection_rate": 1.0,
+      "false_acceptance_rate": 0.0,
+      "true_grounded": 3,
+      "false_grounded": 0,
+      "true_hallucination": 4,
+      "false_rejection": 0,
+      "total_claims": 7
+    },
+    "cases": [
+      {
+        "id": "claim_01_torque_true",
+        "gt": true,
+        "pred": true,
+        "statuses": [
+          "SUPPORTED"
+        ]
+      },
+      {
+        "id": "claim_02_lube_interval_true",
+        "gt": true,
+        "pred": true,
+        "statuses": [
+          "SUPPORTED"
+        ]
+      },
+      {
+        "id": "claim_03_pump_pressure_true",
+        "gt": true,
+        "pred": true,
+        "statuses": [
+          "SUPPORTED"
+        ]
+      },
+      {
+        "id": "claim_04_torque_conflicting",
+        "gt": false,
+        "pred": false,
+        "statuses": [
+          "UNSUPPORTED_NUMERIC"
+        ]
+      },
+      {
+        "id": "claim_05_vibration_conflicting",
+        "gt": false,
+        "pred": false,
+        "statuses": [
+          "UNSUPPORTED_NUMERIC"
+        ]
+      },
+      {
+        "id": "claim_06_ceramic_fabrication",
+        "gt": false,
+        "pred": false,
+        "statuses": [
+          "UNVERIFIABLE_SEMANTIC"
+        ]
+      },
+      {
+        "id": "claim_07_absent_component",
+        "gt": false,
+        "pred": false,
+        "statuses": [
+          "UNSUPPORTED_NUMERIC"
+        ]
+      }
+    ]
+  },
+  "direct_8_case": {
+    "report": {
+      "accuracy": 0.875,
+      "precision": 1.0,
+      "recall": 0.8,
+      "specificity": 1.0,
+      "f1": 0.8889,
+      "hallucination_detection_rate": 1.0,
+      "false_acceptance_rate": 0.0,
+      "true_grounded": 4,
+      "false_grounded": 0,
+      "true_hallucination": 3,
+      "false_rejection": 1,
+      "total_claims": 8
+    },
+    "cases": [
+      {
+        "id": "unit_01_pressure_cross_unit_true",
+        "gt": true,
+        "pred": true,
+        "statuses": [
+          "SUPPORTED"
+        ]
+      },
+      {
+        "id": "unit_02_speed_hz_true",
+        "gt": true,
+        "pred": false,
+        "statuses": [
+          "UNVERIFIABLE_SEMANTIC"
+        ]
+      },
+      {
+        "id": "unit_03_temp_fahrenheit_true",
+        "gt": true,
+        "pred": true,
+        "statuses": [
+          "SUPPORTED"
+        ]
+      },
+      {
+        "id": "unit_04_torque_unit_swap_false",
+        "gt": false,
+        "pred": false,
+        "statuses": [
+          "UNIT_MISMATCH"
+        ]
+      },
+      {
+        "id": "unit_05_pressure_unit_swap_false",
+        "gt": false,
+        "pred": false,
+        "statuses": [
+          "UNIT_MISMATCH"
+        ]
+      },
+      {
+        "id": "unit_06_flow_cross_unit_true",
+        "gt": true,
+        "pred": true,
+        "statuses": [
+          "SUPPORTED"
+        ]
+      },
+      {
+        "id": "unit_07_sci_notation_true",
+        "gt": true,
+        "pred": true,
+        "statuses": [
+          "SUPPORTED"
+        ]
+      },
+      {
+        "id": "unit_08_sci_notation_false",
+        "gt": false,
+        "pred": false,
+        "statuses": [
+          "UNSUPPORTED_NUMERIC"
+        ]
+      }
+    ]
+  }
+}

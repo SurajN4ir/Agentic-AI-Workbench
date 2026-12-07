@@ -21,11 +21,28 @@ logger = logging.getLogger("sovereign.agent.citation_validator")
 class CitationSupportStatus(str, Enum):
     SUPPORTED = "SUPPORTED"
     UNSUPPORTED_NUMERIC = "UNSUPPORTED_NUMERIC"
+    UNIT_MISMATCH = "UNIT_MISMATCH"
     FABRICATED_QUOTE = "FABRICATED_QUOTE"
     FABRICATED_SOURCE = "FABRICATED_SOURCE"
     FABRICATED_PAGE = "FABRICATED_PAGE"
     EMPTY_RETRIEVAL = "EMPTY_RETRIEVAL"
     UNVERIFIABLE_SEMANTIC = "UNVERIFIABLE_SEMANTIC"
+
+
+@dataclass(frozen=True)
+class Quantity:
+    """Parsed numeric quantity with engineering unit and canonical SI-aligned value."""
+
+    raw_text: str
+    value: float
+    unit: str
+    family: str
+    canonical_value: float
+    canonical_unit: str
+    sig_digits: int
+    decimal_places: int
+    start: int
+    end: int
 
 
 @dataclass
@@ -69,6 +86,7 @@ class EvidenceChunk:
     page: int | None
     content: str
     numbers: set[str] = field(default_factory=set)
+    quantities: list[Quantity] = field(default_factory=list)
     chunk_id: str | None = None
     document_id: str | None = None
     section: str | None = None
@@ -111,11 +129,140 @@ class CitationValidator:
 
     NUM_PATTERN = re.compile(r"\b\d+(?:\.\d+)?%?\b")
 
+    # Matches signed, comma-grouped, or scientific-notation numbers with an engineering unit.
+    # Bare C/F/K are only matched when directly attached to the number (no space),
+    # whereas degree-sign (°C/°F) and 'deg C'/'deg F' and multi-letter units allow whitespace.
+    QUANTITY_PATTERN = re.compile(
+        r"(?<![A-Za-z0-9_])"
+        r"(?P<num>[+-]?(?:(?:\d{1,3}(?:,\d{3})+)|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+        r"(?:"
+        r"(?P<unit_attached>(?:°\s*[CF]|deg\.?\s*[CF]|[CFK]))"
+        r"|\s*(?P<unit_spaced>(?:°\s*[CF]|deg\.?\s*[CF]|mpa|kpa|bar|psi|n[·\-]?m|ft-?lbs?|lbf-?ft|rpm|hz|gpm|l/min|lpm))"
+        r")"
+        r"(?![A-Za-z0-9_-])",
+        re.IGNORECASE,
+    )
+
+    _LINEAR_UNIT_SPECS: dict[str, tuple[str, str, float]] = {
+        # Pressure -> canonical kPa
+        "psi": ("pressure", "kpa", 6.894757293168361),
+        "bar": ("pressure", "kpa", 100.0),
+        "kpa": ("pressure", "kpa", 1.0),
+        "mpa": ("pressure", "kpa", 1000.0),
+        # Torque -> canonical Nm
+        "nm": ("torque", "nm", 1.0),
+        "ft-lb": ("torque", "nm", 1.3558179483314004),
+        # Speed / Frequency -> canonical Hz
+        "rpm": ("speed_freq", "hz", 1.0 / 60.0),
+        "hz": ("speed_freq", "hz", 1.0),
+        # Volumetric Flow -> canonical L/min
+        "gpm": ("flow", "l/min", 3.785411784),
+        "l/min": ("flow", "l/min", 1.0),
+    }
+
+    @staticmethod
+    def _normalize_unit(raw_unit: str) -> str:
+        u = re.sub(r"\s+", "", raw_unit.casefold()).replace("·", "").replace("deg.", "deg")
+        if u in ("°c", "degc", "c"):
+            return "degc"
+        if u in ("°f", "degf", "f"):
+            return "degf"
+        if u == "k":
+            return "k"
+        if u in ("nm", "n-m"):
+            return "nm"
+        if u in ("ft-lb", "ftlb", "ft-lbs", "ftlbs", "lbf-ft", "lbfft"):
+            return "ft-lb"
+        if u in ("l/min", "lpm"):
+            return "l/min"
+        return u
+
+    @staticmethod
+    def _count_sig_digits_and_decimals(num_str: str) -> tuple[int, int]:
+        mantissa = num_str.lstrip("+-").replace(",", "").split("e")[0].split("E")[0]
+        decimals = len(mantissa.split(".")[1]) if "." in mantissa else 0
+        digits_only = mantissa.replace(".", "").lstrip("0")
+        sig_digits = len(digits_only) if digits_only else 1
+        return sig_digits, decimals
+
     @classmethod
-    def extract_numbers(cls, text: str) -> set[str]:
-        """Extracts normalized numeric tokens from text."""
+    def _to_canonical(cls, value: float, norm_unit: str) -> tuple[str, str, float] | None:
+        if norm_unit == "degc":
+            return ("temperature", "k", value + 273.15)
+        if norm_unit == "degf":
+            return ("temperature", "k", (value - 32.0) * 5.0 / 9.0 + 273.15)
+        if norm_unit == "k":
+            return ("temperature", "k", value)
+        spec = cls._LINEAR_UNIT_SPECS.get(norm_unit)
+        if spec is None:
+            return None
+        family, canon_unit, factor = spec
+        return (family, canon_unit, value * factor)
+
+    @classmethod
+    def extract_quantities(cls, text: str) -> list[Quantity]:
+        """Extract numeric quantities with engineering units and canonical values."""
+        quantities: list[Quantity] = []
+        for match in cls.QUANTITY_PATTERN.finditer(text):
+            num_str = match.group("num")
+            raw_unit = match.group("unit_attached") or match.group("unit_spaced") or ""
+            norm_unit = cls._normalize_unit(raw_unit)
+            try:
+                value = float(num_str.replace(",", ""))
+            except ValueError:
+                continue
+            canon = cls._to_canonical(value, norm_unit)
+            if canon is None:
+                continue
+            family, canon_unit, canon_value = canon
+            sig_digits, decimals = cls._count_sig_digits_and_decimals(num_str)
+            quantities.append(
+                Quantity(
+                    raw_text=match.group(0).strip(),
+                    value=value,
+                    unit=norm_unit,
+                    family=family,
+                    canonical_value=canon_value,
+                    canonical_unit=canon_unit,
+                    sig_digits=sig_digits,
+                    decimal_places=decimals,
+                    start=match.start(),
+                    end=match.end(),
+                )
+            )
+        return quantities
+
+    @staticmethod
+    def _quantities_match(claim_q: Quantity, evidence_q: Quantity) -> bool:
+        """Compare two Quantities in the same unit family using precision-aware tolerances."""
+        if claim_q.family != evidence_q.family:
+            return False
+
+        # Temperature: absolute tolerance in Kelvin based on stated decimal precision (never relative on K)
+        if claim_q.family == "temperature":
+            if claim_q.unit == evidence_q.unit:
+                return abs(claim_q.canonical_value - evidence_q.canonical_value) <= 1e-3
+            step_in_k = (10.0 ** -claim_q.decimal_places) * (5.0 / 9.0 if claim_q.unit == "degf" else 1.0)
+            abs_tol_k = max(0.5, min(1.0, 0.6 * step_in_k))
+            return abs(claim_q.canonical_value - evidence_q.canonical_value) <= abs_tol_k
+
+        # Same unit: tight relative tolerance
+        if claim_q.unit == evidence_q.unit:
+            denom = max(abs(evidence_q.canonical_value), 1e-12)
+            return abs(claim_q.canonical_value - evidence_q.canonical_value) / denom <= 1e-3
+
+        # Cross-unit: relative tolerance derived from claim's significant digits (ceiling 5%, floor 0.1%)
+        rel_tol = min(0.05, max(1e-3, 0.5 * (10.0 ** -(claim_q.sig_digits - 1))))
+        denom = max(abs(evidence_q.canonical_value), 1e-12)
+        return abs(claim_q.canonical_value - evidence_q.canonical_value) / denom <= rel_tol
+
+    @classmethod
+    def extract_numbers(cls, text: str, excluded_spans: list[tuple[int, int]] | None = None) -> set[str]:
+        """Extracts normalized unitless numeric tokens from text, skipping excluded quantity spans."""
         tokens = set()
         for match in cls.NUM_PATTERN.finditer(text):
+            if excluded_spans and any(s <= match.start() and match.end() <= e for s, e in excluded_spans):
+                continue
             val = match.group(0).strip()
             clean = val.rstrip(".")
             if clean:
@@ -153,12 +300,14 @@ class CitationValidator:
                             raw_meta = item.get("metadata")
                             meta: dict[str, Any] = dict(raw_meta) if isinstance(raw_meta, dict) else {}
                             if src and content:
+                                chunk_quantities = self.extract_quantities(content)
                                 chunks.append(
                                     EvidenceChunk(
                                         source=src,
                                         page=page_int,
                                         content=content,
                                         numbers=self.extract_numbers(content),
+                                        quantities=chunk_quantities,
                                         chunk_id=chunk_id,
                                         document_id=doc_id,
                                         section=section,
@@ -321,9 +470,12 @@ class CitationValidator:
                 page_str = match.group(2) if len(match.groups()) >= 2 and match.group(2) else None
                 page_num = int(page_str) if page_str and page_str.isdigit() else None
 
-                # Extract numbers only from the claim portion of the sentence (excluding citation block)
+                # Extract quantities and unitless numbers from the claim portion (excluding citation block)
                 claim_text = sent.replace(raw_cit, "")
+                sent_quantities = self.extract_quantities(claim_text)
+                sent_qty_spans = [(q.start, q.end) for q in sent_quantities]
                 sent_numbers = self.extract_numbers(claim_text)
+                sent_unitless_numbers = self.extract_numbers(claim_text, excluded_spans=sent_qty_spans)
 
                 # 1. Empty retrieval check
                 if not chunks:
@@ -409,17 +561,64 @@ class CitationValidator:
                         )
                         continue
 
-                # 4. Numerical claim grounding check
+                # 4. Numerical & unit-aware claim grounding check
                 target_chunks = [c for c in matching_chunks if (page_num is None or c.page == page_num or c.page is None)]
                 target_best_chunk = target_chunks[0] if target_chunks else best_chunk
                 gt_numbers: set[str] = set().union(*(c.numbers for c in target_chunks)) if target_chunks else set()
+                gt_quantities: list[Quantity] = [q for c in target_chunks for q in c.quantities] if target_chunks else []
 
-                unsupported_nums = sent_numbers.difference(gt_numbers)
-                if unsupported_nums:
+                unit_mismatches: list[str] = []
+                unsupported_qty_texts: list[str] = []
+                for cq in sent_quantities:
+                    if any(self._quantities_match(cq, gq) for gq in gt_quantities):
+                        continue
+                    has_raw_value_different_unit = any(
+                        cq.unit != gq.unit
+                        and abs(cq.value - gq.value) / max(abs(gq.value), 1e-12) <= 1e-3
+                        for gq in gt_quantities
+                    )
+                    if has_raw_value_different_unit:
+                        unit_mismatches.append(cq.raw_text)
+                    else:
+                        unsupported_qty_texts.append(cq.raw_text)
+
+                unsupported_nums = sent_unitless_numbers.difference(gt_numbers)
+                if unit_mismatches:
+                    status = CitationSupportStatus.UNIT_MISMATCH
+                    reason = f"Sentence asserts quantities {unit_mismatches} whose units conflict with retrieved evidence."
+                    ungrounded.append(f"{src_file}(unit_mismatch={unit_mismatches})")
+                    flag = f"CITATION_VERIFICATION_FAILURE: Unit mismatch {unit_mismatches} for '{src_file}'"
+                    audit_flags.append(flag)
+                    details.append(
+                        CitationAuditDetail(
+                            citation_text=raw_cit,
+                            source_file=src_file,
+                            page_number=page_num,
+                            associated_sentence=sent,
+                            status=status,
+                            reason=reason,
+                            extracted_numbers=sorted(sent_numbers | {q.raw_text for q in sent_quantities}),
+                            ground_truth_numbers=sorted(gt_numbers),
+                            chunk_id=target_best_chunk.chunk_id if target_best_chunk else None,
+                            document_id=target_best_chunk.document_id if target_best_chunk else None,
+                            section=target_best_chunk.section if target_best_chunk else None,
+                            chunk_content=target_best_chunk.content if target_best_chunk else None,
+                            similarity=target_best_chunk.similarity if target_best_chunk else 0.0,
+                            dense_similarity=target_best_chunk.dense_similarity if target_best_chunk else 0.0,
+                            dense_rank=target_best_chunk.dense_rank if target_best_chunk else 1,
+                            sparse_score=target_best_chunk.sparse_score if target_best_chunk else 0.0,
+                            sparse_rank=target_best_chunk.sparse_rank if target_best_chunk else 1,
+                            rrf_score=target_best_chunk.rrf_score if target_best_chunk else 0.0,
+                        )
+                    )
+                    continue
+
+                all_unsupported = sorted(unsupported_nums | set(unsupported_qty_texts))
+                if all_unsupported:
                     status = CitationSupportStatus.UNSUPPORTED_NUMERIC
-                    reason = f"Sentence asserts numerical values {sorted(unsupported_nums)} that do not exist in retrieved chunk content."
-                    ungrounded.append(f"{src_file}(unsupported_numbers={sorted(unsupported_nums)})")
-                    flag = f"CITATION_VERIFICATION_FAILURE: Unsupported numbers {sorted(unsupported_nums)} for '{src_file}'"
+                    reason = f"Sentence asserts numerical values {all_unsupported} that do not exist in retrieved chunk content."
+                    ungrounded.append(f"{src_file}(unsupported_numbers={all_unsupported})")
+                    flag = f"CITATION_VERIFICATION_FAILURE: Unsupported numbers {all_unsupported} for '{src_file}'"
                     audit_flags.append(flag)
                     details.append(
                         CitationAuditDetail(
