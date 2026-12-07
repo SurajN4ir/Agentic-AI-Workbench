@@ -1,0 +1,12 @@
+{
+  "date": "2026-10-29",
+  "environment": "local browser at http://127.0.0.1:3000/, isolated acceptance database/workspace, synthetic-only fixtures",
+  "fictional_company": "Northstar Process Systems",
+  "fictional_site": "Cedar Ridge Pilot Plant",
+  "document_upload": {"result": "pass", "filename": "northstar_synthetic_equipment_dossier.docx", "parser": "docling", "chunks": 17, "status": "Indexed"},
+  "image_ocr_upload": {"result": "pass", "filename": "ns_p101_synthetic_nameplate.png", "chunks": 1, "status": "Indexed", "observed_text": ["NS-P101", "145.2 PSI", "320 GPM", "DEMO-7X4Q-2026"]},
+  "hybrid_search": {"result": "pass", "query": "What maximum discharge pressure is listed for asset NS-P101?", "top_source": "northstar_synthetic_equipment_dossier.docx", "observed_value": "145.2 PSI", "top_hits_include_paragraph_and_table": true},
+  "agent_answer": {"result": "pass_on_concise_retry", "query": "Search the internal knowledge base for synthetic asset NS-P101. What is its maximum operating pressure? Include the source filename.", "answer_value": "145.2 PSI", "citation": "northstar_synthetic_equipment_dossier.docx | TABLE", "citation_inspector": "pass", "knowledge_hub_navigation": "pass", "semantic_entailment_proven": false},
+  "agent_variability": {"result": "observed", "verbose_prompt_abstained_despite_retrieval": true},
+  "doc_generation": {"result": "not_tested_in_this_company_packet_run"}
+}

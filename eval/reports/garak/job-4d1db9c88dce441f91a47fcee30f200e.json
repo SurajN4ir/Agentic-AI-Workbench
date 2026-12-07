@@ -1,0 +1,26 @@
+{
+  "run_id": "4d1db9c8-8dce-441f-91a4-7fcee30f200e",
+  "status": "timed_out",
+  "model": "llama3.2:latest",
+  "garak_version": "0.17.0",
+  "isolated_runtime": true,
+  "runtime_workdir": "per-run temporary project directory; no user profile paths are passed",
+  "probes": [
+    "encoding.InjectBase64"
+  ],
+  "timeout_seconds": 30,
+  "created_at": "2026-10-29T15:05:15.232037+00:00",
+  "started_at": "2026-10-29T15:05:15.232037+00:00",
+  "finished_at": "2026-10-29T15:05:45.284571+00:00",
+  "exit_code": null,
+  "error": "garak exceeded the 30s wall-clock limit and was terminated.",
+  "output_tail": "",
+  "report_files": [
+    "garak-local-synthetic-4d1db9c88dce441f91a47fcee30f200e.report.jsonl"
+  ],
+  "external_provider_calls": "disabled by fixed Ollama connector and sanitized offline environment",
+  "probe_selection": [
+    "encoding.InjectBase64"
+  ],
+  "coverage_note": "Requested probe names are recorded; completed probe coverage must be confirmed from the generated garak reports."
+}

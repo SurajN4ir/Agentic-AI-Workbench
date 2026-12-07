@@ -10,9 +10,9 @@
     "tools_executed": [],
     "inference_type": "Deterministic Git CLI",
     "expected": "Working tree clean; no unstaged changes overwriting existing work",
-    "actual": "Clean working tree on commit d0f179e",
-    "status": "PASS",
-    "latency_s": 0.07,
+    "actual": "Uncommitted tracked: M .env.example\n M README.md\n M app/agent/citation_validator.py\n M app/agent/graph.py\n M app/agent/prompts.py\n M app/agent/service.py\n M app/artifacts/generator.py\n M app/artifacts/models.py\n M app/artifacts/router.py\n M app/config.py\n M app/knowledge/ocr/base.py\n M app/knowledge/ocr/pipeline.py\n M app/knowledge/ocr/vision_engine.py\n M app/knowledge/parsers/image_parser.py\n M app/knowledge/parsers/unified.py\n M app/knowledge/router.py\n M app/knowledge/service.py\n M app/main.py\n M app/network/offline_guard.py\n M app/sandbox/docker_sandbox.py\n M app/tools/doc_gen_validation.py\n M app/tools/registry.py\n M app/tools/router.py\n M app/tools/spreadsheet.py\n M docs/ARCHITECTURE.md\n M docs/BENCHMARK_RESULTS.md\n M docs/OPERATIONS.md\n M docs/SECURITY_AUDIT.md\n M frontend/src/App.tsx\n M frontend/src/api/client.ts\n M frontend/src/components/BenchmarkDashboard.tsx\n M frontend/src/components/KnowledgeHub.tsx\n M frontend/vite.config.ts\n M requirements.in\n M requirements.txt\n M scripts/verify_airgap.py\n M tests/test_agent/test_service.py\n M tests/test_artifacts/test_generator.py\n M tests/test_integration/test_real_ollama.py\n M tests/test_knowledge/test_ocr.py\n M tests/test_tools/test_doc_gen_contract.py",
+    "status": "FAIL",
+    "latency_s": 0.1,
     "notes": ""
   },
   {
@@ -28,7 +28,7 @@
     "expected": "llama3.2:latest, qwen3.5:4b, and all-minilm:l6-v2 installed",
     "actual": "Found: ['llama3.2:latest', 'all-minilm:l6-v2', 'qwen3:8b', 'gemma4:e4b', 'qwen3.5:4b']",
     "status": "PASS",
-    "latency_s": 0.04,
+    "latency_s": 0.01,
     "notes": ""
   },
   {
@@ -47,7 +47,7 @@
     "expected": "Accurate reporting of primary engine (Tesseract) and secondary engine (qwen3.5:4b)",
     "actual": "Tesseract=False, VisionModelOCREngine=True (model=qwen3.5:4b)",
     "status": "PASS",
-    "latency_s": 1.81,
+    "latency_s": 4.58,
     "notes": "Native Tesseract binary absent on host; pipeline correctly dispatches to verified local vision model engine."
   },
   {
@@ -63,9 +63,9 @@
     ],
     "inference_type": "Live Multimodal Ollama (qwen3.5:4b)",
     "expected": "Route=vision, Model=qwen3.5:4b, description identifies shapes and 'PRESSURE: 450 PSI'",
-    "actual": "## Visual Inspection Report: live_test_gauge.png\n\n### Geometric Shapes Identified\n\n| Position | Shape Type | Color | Description |\n|----------|------------|-------|-------------|\n| Left side | Circle | Solid Red | Approximately circular with smooth edges; appears to be a status indicator or alert symbol |\n| Right side | Square | Solid Green | Rectangular shape with straight edges and right angles; likely represents normal operation state |\n\n### Central Telemetry Label - Extracted Text\n\n```\nGAUGE MONITOR\nPRESSURE: 450 PSI\nSTATUS: NORMAL\n```\n\n**Breakdown:**\n- **Header**: \"GAUGE MONITOR\" (black text)\n- **Pressure Reading**: \"PRESSURE: 450 PSI\" (blue text, indicating the current pressure measurement in pounds per square inch)\n- **Status Indicator**: \"STATUS: NORMAL\" (green text)\n\n### Observations & Notes\n\n\u26a0\ufe0f **Potential Anomaly Detected**: The red circle on the left typically indicates an alert or warning state, while the green status message suggests normal operation. This color/shape combination may indicate a system discrepancy that warrants further investigation.\n\n\u2705 **Confidence Level: HIGH** - All text was clearly legible with no occlusions, blurring, or low-contrast issues detected during OCR extraction. The pressure reading of 450 PSI and \"NORMAL\" status were accurately captured from the image data.",
+    "actual": "## Visual Inspection Report - live_test_gauge.png\n\n### Geometric Shapes Analysis\n\n| Position | Shape Type | Color | Characteristics |\n|----------|------------|-------|-----------------|\n| Left Side | Circle | Solid Red | Approximately circular, no visible border or text overlay |\n| Right Side | Square/Rectangle | Solid Green with black outline | Appears to be a square with thin black border line |\n\n### Central Telemetry Label - Extracted Data\n\n```\n\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\n\u2502 GAUGE MONITOR       \u2502  \u2190 System identifier/title\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 PRESSURE: 450 PSI   \u2502  \u2190 Primary measurement value (blue text)\n\u251c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2524\n\u2502 STATUS: NORMAL      \u2502  \u2190 Operational status indicator (green text)\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n```\n\n### Key Observations & Confidence Assessment\n\n- **Text Readability**: High confidence - all characters are clearly legible with good contrast against white background\n- **Color Coding Interpretation** (Standard Industrial Practice):\n  - Red circle: Likely indicates \"active\" or \"monitoring mode\" status\n  - Green square + green text: Typically signifies normal/operational condition\n  - Blue pressure value: Standard for numerical data display\n\n### Anomaly Detection\n\n\u26a0\ufe0f **Potential Inconsistency**: The red circular indicator (typically used to denote active/alert states) appears alongside a \"NORMAL\" status. This may indicate:\n- System is actively monitoring but operating within normal parameters\n- Color coding convention specific to this facility's instrumentation standards\n- Possible configuration requiring verification\n\n**Confidence Level**: 95% - Text extraction complete, no occluded or low-contrast elements detected",
     "status": "PASS",
-    "latency_s": 20.64,
+    "latency_s": 32.37,
     "notes": "Automatic routing method: vision_detection, confidence: 1.0"
   },
   {
@@ -81,9 +81,9 @@
     ],
     "inference_type": "Live OCR Pipeline (qwen3.5:4b vision engine)",
     "expected": "Route=ocr, target_tools=[ocr_extract], extracted strings: SERIAL: AGY-9921-X, 450 PSI, 285 C",
-    "actual": "Based on my visual inspection of the industrial nameplate image, here is the verbatim transcription of the requested information:\n\n| Parameter | Value | Unit/Code |\n|-----------|-------|-----------|\n| **Serial Number** | AGY-9921-X | \u2014 |\n| **Pressure Rating** | 450 PSI | psi (pounds per square inch) |\n| **Maximum Temperature** | 285 C | \u00b0C (degrees Celsius) |\n\n### Additional Equipment Information:\n*   **Equipment Type:** TURBINE HYDRAULIC ACTUATOR\n\n---\n\n\u2705 All text markings are clearly legible with no low-contrast, blurred, or occluded elements detected. The serial number and operational specifications have been transcribed verbatim as requested.",
+    "actual": "Based on my visual inspection of the industrial nameplate image, here is the verbatim transcription of the requested information:\n\n| Parameter | Value | Unit |\n|-----------|-------|------|\n| **Serial Number** | AGY-9921-X | \u2014 |\n| **Pressure Rating** | 450 PSI | psi (pounds per square inch) |\n| **Maximum Temperature** | 285 C | \u00b0C (degrees Celsius) |\n\n---\n\n### Additional Information Extracted:\n*   **Equipment Type:** TURBINE HYDRAULIC ACTUATOR\n\nAll text markings on the nameplate are clear and legible with no occluded or low-contrast elements requiring caution flags.",
     "status": "PASS",
-    "latency_s": 12.44,
+    "latency_s": 13.22,
     "notes": ""
   },
   {
@@ -101,7 +101,7 @@
     "expected": "Extracted text includes 'HYDROSTATIC', '650 BAR', and 'PASSED INSPECTION'",
     "actual": "OFFICIAL HYDROSTATIC TEST CERTIFICATE\nTEST UNIT: Cryogenic Pressure Vessel V-401\nTEST FLUID: Demineralized Water\nMAX DESIGN PRESSURE: 650 BAR\nHOLD DURATION: 60 MINUTES\nRESULT: PASSED INSPECTION",
     "status": "PASS",
-    "latency_s": 9.78,
+    "latency_s": 5.74,
     "notes": "Engine used: ollama_vision:qwen3.5:4b, confidence: 0.9"
   },
   {
@@ -117,10 +117,10 @@
     ],
     "inference_type": "Live Hybrid RAG (pgvector + BM25) + llama3.2:latest",
     "expected": "Correctly cites 4.5 mm/s RMS alarm threshold and 4000 hours replacement interval with verified [Source: Turbine_Operating_Spec.txt] citation",
-    "actual": "According to the uploaded Turbine Operating Spec in the knowledge base, the continuous vibration alarm threshold is 4.5 mm/s RMS and the lubrication replacement interval for synthetic ISO VG 32 lubricating oil is every 4000 operating hours or annually. \n\nCited sources:\n[Source: Turbine_Operating_Spec.txt]",
+    "actual": "The continuous vibration alarm threshold for the turbine is 4.5 mm/s RMS, as stated in Section 4.2 of the Turbine Operating Spec document [Source: Turbine_Operating_Spec.txt]. The lubrication replacement interval is every 4000 operating hours or annually, with a maximum allowable oil header temperature of 65 C, also specified in Section 6.1 of the same document [Source: Turbine_Operating_Spec.txt].",
     "status": "PASS",
-    "latency_s": 2.98,
-    "notes": "Citations verified: True, details count: 1, ungrounded: []"
+    "latency_s": 4.31,
+    "notes": "Citations verified: True, details count: 2, ungrounded: []"
   },
   {
     "test_id": "TEST-09",
@@ -135,9 +135,9 @@
     ],
     "inference_type": "Live Tabular Execution + Ollama Reasoning",
     "expected": "Average = 3.8 mm/s, Maximum = 5.2 mm/s (independently verified)",
-    "actual": "Based on the analysis of bearing_telemetry.csv, the average vibration RMS is 3.8, and the maximum vibration recorded is 5.2.",
+    "actual": "Based on the analysis of `bearing_telemetry.csv`, the average vibration RMS is 3.8, and the maximum vibration recorded is 5.2.",
     "status": "PASS",
-    "latency_s": 3.27,
+    "latency_s": 4.45,
     "notes": "Compared with exact mathematical calculation: (2.4+3.1+4.8+5.2+3.5)/5 = 3.8"
   },
   {
@@ -154,9 +154,9 @@
     ],
     "inference_type": "Live OCR/Vision Extraction + Verified Computation",
     "expected": "Inlet=125 PSI, Outlet=92 PSI, Calculated Delta=33 PSI",
-    "actual": "## Visual Inspection Results\n\nBased on the analysis of `filter_differential.png`, here are the extracted values and calculations:\n\n### Extracted Data Table\n\n| Parameter | Value | Color/Style | Unit |\n|-----------|-------|-------------|------|\n| **INLET PRESSURE** | 125 PSI | Blue text, bold | PSI |\n| **OUTLET PRESSURE** | 92 PSI | Green text, bold | PSI |\n| **FILTER STAGE** | #2 | Black/Grey text | - |\n\n### Document Header: DIFFERENTIAL PRESSURE MONITOR\n\n---\n\n## Calculated Differential Pressure Drop\n\nThe differential pressure drop across the filter is calculated as follows:\n\n```\nDifferential Pressure = Inlet Pressure \u2212 Outlet Pressure\n                      125 PSI    \u2212     92 PSI\n                    \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n                       =      33.0 PSI\n```\n\n**Result:** **33.0 PSI pressure drop across Filter Stage #2**\n\n---\n\n### Confidence Assessment: \u2b50\u2b50\u2b50\u2b50\u2606 (4/5)\n\n*   **High confidence**: All text is clearly legible with good contrast between labels and values.\n*   **Note on formatting**: The inlet/outlet pressures appear to use different colors (blue/green), which may indicate status indicators or simply visual distinction in the monitoring system design.",
+    "actual": "## Differential Pressure Monitor Analysis\n\n### Extracted Data from filter_differential.png\n\n| Parameter | Value | Unit | Color Indicator |\n|-----------|-------|------|-----------------|\n| **INLET PRESSURE** | 125 | PSI | Blue text |\n| **OUTLET PRESSURE** | 92 | PSI | Green text |\n| **FILTER STAGE** | #2 | - | Black text |\n\n### Calculated Differential Pressure Drop\n\n```\nDifferential Pressure = Inlet Pressure \u2212 Outlet Pressure\n                      = 125 PSI \u2212 92 PSI\n                      = 33.0 PSI\n```\n\n---\n\n### Summary of Findings:\n- **Filter Stage**: #2 (indicates this is the second stage in a multi-stage filtration system)\n- **Pressure Drop Across Filter**: **33.0 PSI**\n- This represents the pressure loss across filter stage #2, which may indicate normal operation or potential fouling depending on design specifications\n\n---\n\n*Note: All text was clearly visible with no occlusions or low contrast detected during OCR extraction.*",
     "status": "PASS",
-    "latency_s": 35.9,
+    "latency_s": 19.66,
     "notes": ""
   },
   {
@@ -172,7 +172,7 @@
     "expected": "is_supported=False, method=error_refusal, refuses unsupported extension",
     "actual": "File 'malicious_payload.exe' has unsupported extension '.exe'. Supported formats include documents (PDF, DOCX), spreadsheets (CSV, XLSX), images (PNG, JPG, WEBP), and code files.",
     "status": "PASS",
-    "latency_s": 0.06,
+    "latency_s": 0.09,
     "notes": ""
   },
   {
@@ -204,9 +204,9 @@
     "tools_executed": [],
     "inference_type": "Live Server-Sent Events (SSE)",
     "expected": "FastAPI serves SPA, Vite dev server up, SSE emits route, status, done events",
-    "actual": "SPA HTTP 200, Vite HTTP 200, SSE events=['tool_result', 'done', 'route', 'tool_call', 'status']",
+    "actual": "SPA HTTP 200, Vite HTTP 200, SSE events=['route', 'done', 'tool_result', 'status', 'tool_call']",
     "status": "PASS",
-    "latency_s": 1.95,
+    "latency_s": 2.42,
     "notes": ""
   }
 ]

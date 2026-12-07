@@ -13,7 +13,7 @@
     },
     "mount_boundary": {
       "passed": true,
-      "detail": "only /workspace bind source=D:\\AGENTIC AI MAJOR PROJECT\\eval\\post-audit-2026-10-26\\docker-sandbox-workspace\\runtime-verification-22604; no other host bind recorded"
+      "detail": "only /workspace bind source=D:\\AGENTIC AI MAJOR PROJECT\\eval\\post-audit-2026-10-26\\docker-sandbox-workspace\\runtime-verification-35404; no other host bind recorded"
     },
     "resource_limits": {
       "passed": true,
@@ -25,7 +25,7 @@
     },
     "cleanup": {
       "passed": true,
-      "detail": "container 64c56f3226be6ad7e75dd9377313300b98deeae1e8022e3d5932eb3389504b49 absent after execute() returned"
+      "detail": "container 9a8d775dcbe47dd515161b2a67f8f80560b7e63ec861cf63c62d5c51c3e26ae8 absent after execute() returned"
     },
     "denied_operations": {
       "passed": true,
@@ -37,11 +37,11 @@
     },
     "timeout": {
       "passed": true,
-      "detail": "success=False; stderr='Execution timed out after 2 seconds.'; elapsed_ms=2610.8"
+      "detail": "success=False; stderr='Execution timed out after 2 seconds.'; elapsed_ms=2854.81"
     },
     "timeout_cleanup": {
       "passed": true,
-      "detail": "timed-out container 34d4dbf625e0e2e43419190cf415cb6b5480743573371ebce283ef82db1599f2 absent after execute() returned"
+      "detail": "timed-out container 9ccbc0ddc6277e1255634b1e09062782d7c5a7018ddb87a7c40be3e26acb7e4e absent after execute() returned"
     },
     "invalid_workspace_boundary": {
       "passed": true,
