@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api } from './api/client'
 import type { HealthStatus, User } from './types/auth'
 import type { ArtifactInfo, CitationDetail, RouteDecision, ToolResultItem } from './types/workbench'
@@ -27,12 +27,15 @@ import {
   LayoutDashboard,
   ShieldCheck,
   Lock,
+  BarChart3,
 } from 'lucide-react'
 import { BenchmarkDashboard } from './components/BenchmarkDashboard'
 import { KnowledgeHub } from './components/KnowledgeHub'
 import { CitationInspectorDrawer } from './components/CitationInspectorDrawer'
 import { IntegrationConsole } from './components/IntegrationConsole'
 import { OperationsOverview } from './components/OperationsOverview'
+import { TelemetryAnalyzer } from './components/TelemetryAnalyzer'
+import { ApprovalsConsole } from './components/ApprovalsConsole'
 
 type ChatMessage = {
   id: string
@@ -40,6 +43,8 @@ type ChatMessage = {
   content: string
   citations?: CitationDetail[]
   citationsVerified?: boolean | null
+  modelUsed?: string
+  durationMs?: number
 }
 
 type ChatConversation = {
@@ -62,11 +67,24 @@ export const App: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false)
 
   // Active application area.
-  const [activeTab, setActiveTab] = useState<'overview' | 'workbench' | 'knowledge' | 'sandbox' | 'benchmarks' | 'integrations'>('workbench')
+  const [activeTab, setActiveTab] = useState<'overview' | 'workbench' | 'knowledge' | 'telemetry' | 'sandbox' | 'approvals' | 'benchmarks' | 'integrations'>('workbench')
+
+  // Approval submission modal state
+  const [showApprovalModal, setShowApprovalModal] = useState(false)
+  const [approvalActionType, setApprovalActionType] = useState<'publish_engineering_assessment' | 'schedule_maintenance_inspection' | 'flag_equipment_review'>('publish_engineering_assessment')
+  const [approvalTarget, setApprovalTarget] = useState('Turbine Unit')
+  const [approvalAction, setApprovalAction] = useState('')
+  const [approvalEvidence, setApprovalEvidence] = useState('')
+  const [approvalArtifact, setApprovalArtifact] = useState<string>('')
+  const [approvalBusy, setApprovalBusy] = useState(false)
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null)
 
   // Workbench State
   const [prompt, setPrompt] = useState('')
   const [roleOverride, setRoleOverride] = useState<string>('auto')
+  const [attachedFile, setAttachedFile] = useState<{ filename: string; chunks: number } | null>(null)
+  const [uploadingAttachment, setUploadingAttachment] = useState(false)
+  const chatFileInputRef = useRef<HTMLInputElement | null>(null)
   const [agentRunning, setAgentRunning] = useState(false)
   const [agentStatus, setAgentStatus] = useState<string | null>(null)
   const [routeDecision, setRouteDecision] = useState<RouteDecision | null>(null)
@@ -140,6 +158,75 @@ export const App: React.FC = () => {
     return () => clearInterval(timer)
   }, [])
 
+  // Hydrate persistent sessions from backend DB (fallback to localStorage cache)
+  useEffect(() => {
+    if (!currentUser) {
+      setConversations([])
+      return
+    }
+    let cancelled = false
+    const hydrate = async () => {
+      try {
+        const remote = await api.listSessions(30)
+        if (!cancelled && remote.length > 0) {
+          const mapped: ChatConversation[] = remote.map((s) => ({
+            id: s.id,
+            title: s.title || 'Investigation',
+            messages: [],
+          }))
+          setConversations(mapped)
+          setCurrentSessionId(mapped[0].id)
+          const detail = await api.getSessionDetail(mapped[0].id).catch(() => null)
+          if (!cancelled && detail) {
+            const loadedMsgs: ChatMessage[] = detail.messages.map((m) => ({
+              id: m.id,
+              role: m.role,
+              content: m.content,
+              citations: m.citations ?? undefined,
+              citationsVerified: m.citations_verified ?? undefined,
+              modelUsed: m.model_used ?? undefined,
+              durationMs: m.duration_ms ?? undefined,
+            }))
+            setConversations((prev) =>
+              prev.map((c) => (c.id === mapped[0].id ? { ...c, messages: loadedMsgs } : c))
+            )
+            const lastAns = [...loadedMsgs].reverse().find((m) => m.role === 'assistant')
+            setCitationDetails(lastAns?.citations ?? [])
+            void api.listArtifacts(mapped[0].id).then(setSessionArtifacts).catch(() => setSessionArtifacts([]))
+          }
+          return
+        }
+      } catch {
+        // fallback to localStorage below
+      }
+      try {
+        const saved = localStorage.getItem(`sovereign_chats_${currentUser.username}`)
+        if (!cancelled && saved) {
+          const parsed = JSON.parse(saved)
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setConversations(parsed)
+            setCurrentSessionId(parsed[0].id)
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    void hydrate()
+    return () => {
+      cancelled = true
+    }
+  }, [currentUser?.username])
+
+  useEffect(() => {
+    if (!currentUser) return
+    try {
+      localStorage.setItem(`sovereign_chats_${currentUser.username}`, JSON.stringify(conversations))
+    } catch {
+      // ignore storage errors
+    }
+  }, [conversations, currentUser?.username])
+
   const updateConversation = (sessionId: string, update: (conversation: ChatConversation) => ChatConversation) => {
     setConversations((previous) => previous.map((conversation) =>
       conversation.id === sessionId ? update(conversation) : conversation,
@@ -165,8 +252,25 @@ export const App: React.FC = () => {
     setAgentStatus(null)
     setRouteDecision(null)
     setLiveTools([])
-    const lastAnswer = [...conversation.messages].reverse().find((message) => message.role === 'assistant')
-    setCitationDetails(lastAnswer?.citations ?? [])
+    if (conversation.messages.length === 0) {
+      void api.getSessionDetail(conversation.id).then((detail) => {
+        const loadedMsgs: ChatMessage[] = detail.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          citations: m.citations ?? undefined,
+          citationsVerified: m.citations_verified ?? undefined,
+          modelUsed: m.model_used ?? undefined,
+          durationMs: m.duration_ms ?? undefined,
+        }))
+        updateConversation(conversation.id, (prev) => ({ ...prev, messages: loadedMsgs }))
+        const lastAns = [...loadedMsgs].reverse().find((m) => m.role === 'assistant')
+        setCitationDetails(lastAns?.citations ?? [])
+      }).catch(() => setCitationDetails([]))
+    } else {
+      const lastAnswer = [...conversation.messages].reverse().find((message) => message.role === 'assistant')
+      setCitationDetails(lastAnswer?.citations ?? [])
+    }
     void api.listArtifacts(conversation.id).then(setSessionArtifacts).catch(() => setSessionArtifacts([]))
   }
 
@@ -196,11 +300,33 @@ export const App: React.FC = () => {
     setCurrentUser(null)
   }
 
+  // --- Attach & Index File Directly From Chat ---
+  const handleChatFileAttach = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setUploadingAttachment(true)
+    setAgentStatus(`Uploading & indexing '${file.name}' into Knowledge Hub...`)
+    try {
+      const res = await api.uploadDocument(file, 'default')
+      setAttachedFile({ filename: res.filename || file.name, chunks: res.total_chunks ?? 0 })
+      setAgentStatus(`Indexed '${res.filename || file.name}' (${res.total_chunks ?? 0} chunks). Ask your question below.`)
+    } catch (err: any) {
+      setAgentStatus(`Upload failed: ${err?.message || 'Unknown error'}`)
+    } finally {
+      setUploadingAttachment(false)
+    }
+  }
+
   // --- Run Agent with SSE Streaming ---
   const handleExecuteAgent = async () => {
     if (!prompt.trim() || agentRunning) return
 
-    const submittedPrompt = prompt.trim()
+    const rawPrompt = prompt.trim()
+    const submittedPrompt =
+      attachedFile && !rawPrompt.toLowerCase().includes(attachedFile.filename.toLowerCase())
+        ? `${rawPrompt} (Refer to '${attachedFile.filename}')`
+        : rawPrompt
     const assistantMessageId = `assistant_${Date.now()}`
     const userMessage: ChatMessage = { id: `user_${Date.now()}`, role: 'user', content: submittedPrompt }
     const assistantMessage: ChatMessage = { id: assistantMessageId, role: 'assistant', content: '' }
@@ -228,7 +354,7 @@ export const App: React.FC = () => {
 
     try {
       await api.streamAgentTask(
-        prompt,
+        submittedPrompt,
         (event, data) => {
           if (event === 'status') {
             setAgentStatus(data.status)
@@ -247,7 +373,14 @@ export const App: React.FC = () => {
               updateConversation(currentSessionId, (conversation) => ({
                 ...conversation,
                 messages: conversation.messages.map((message) => message.id === assistantMessageId
-                  ? { ...message, content: data.response, citations: supportedCitations, citationsVerified: data.citations_verified ?? null }
+                  ? {
+                      ...message,
+                      content: data.response,
+                      citations: supportedCitations,
+                      citationsVerified: data.citations_verified ?? null,
+                      modelUsed: data.model_used,
+                      durationMs: data.duration_ms,
+                    }
                   : message,
                 ),
               }))
@@ -255,7 +388,13 @@ export const App: React.FC = () => {
               updateConversation(currentSessionId, (conversation) => ({
                 ...conversation,
                 messages: conversation.messages.map((message) => message.id === assistantMessageId
-                  ? { ...message, content: data.response, citationsVerified: data.citations_verified ?? null }
+                  ? {
+                      ...message,
+                      content: data.response,
+                      citationsVerified: data.citations_verified ?? null,
+                      modelUsed: data.model_used,
+                      durationMs: data.duration_ms,
+                    }
                   : message,
                 ),
               }))
@@ -619,8 +758,14 @@ export const App: React.FC = () => {
               <button onClick={() => setActiveTab('knowledge')} aria-label="Knowledge Hub" title="Knowledge Hub" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'knowledge' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <BookOpen className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Knowledge Hub</span>
               </button>
+              <button onClick={() => setActiveTab('telemetry')} aria-label="Data and Telemetry" title="Data & Telemetry" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'telemetry' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <BarChart3 className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Data & Telemetry</span>
+              </button>
               <button onClick={() => setActiveTab('sandbox')} aria-label="Tools and Math" title="Tools & Math" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'sandbox' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <Terminal className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Code Sandbox</span>
+              </button>
+              <button onClick={() => setActiveTab('approvals')} aria-label="Approvals" title="Human Approvals" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'approvals' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <ShieldCheck className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Approvals</span>
               </button>
               <button onClick={() => setActiveTab('benchmarks')} aria-label="Evaluations" title="Evaluations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'benchmarks' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <Award className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Evaluations</span>
@@ -663,10 +808,15 @@ export const App: React.FC = () => {
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4 md:px-6">
               <div className="flex items-center gap-2 text-sm font-medium text-neutral-100">
-                {activeTab === 'overview' ? 'Operations Center' : activeTab === 'workbench' ? 'Workbench' : activeTab === 'knowledge' ? 'Knowledge Hub' : activeTab === 'sandbox' ? 'Tools & Math' : activeTab === 'benchmarks' ? 'Evaluations' : 'Security & integrations'}
+                {activeTab === 'overview' ? 'Operations Center' : activeTab === 'workbench' ? 'Workbench' : activeTab === 'knowledge' ? 'Knowledge Hub' : activeTab === 'telemetry' ? 'Data & Telemetry' : activeTab === 'sandbox' ? 'Tools & Math' : activeTab === 'approvals' ? 'Human Approvals' : activeTab === 'benchmarks' ? 'Evaluations' : 'Security & integrations'}
                 <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-normal text-neutral-400">LOCAL-FIRST</span>
               </div>
               <div className="flex items-center gap-3 text-[10px] text-neutral-500">
+                {activeTab === 'workbench' && (
+                  <span className="hidden rounded-full border border-emerald-800/70 bg-emerald-950/50 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 md:inline-flex items-center gap-1">
+                    <ShieldCheck className="h-3 w-3" /> RETRIEVAL GUARD: ACTIVE
+                  </span>
+                )}
                 <span className={health?.status === 'ok' ? 'text-emerald-400' : 'text-amber-400'}>API {health?.status ?? '...'}</span>
                 <span className="hidden sm:inline">{currentSessionId}</span>
               </div>
@@ -703,12 +853,20 @@ export const App: React.FC = () => {
                       </div>
                       <div className="grid gap-3 sm:grid-cols-2">
                         {[
-                          ['Ask your documents', 'Find a value in the Knowledge Hub and cite its source.'],
-                          ['Analyze a file', 'Summarize a synthetic inspection record or telemetry table.'],
-                          ['Check a calculation', 'Work through an engineering equation with deterministic tools.'],
+                          ['Query your documents', 'Find a value or threshold in your uploaded files and cite its source.'],
+                          ['Attach & analyze a file', 'Upload a PDF, DOCX, CSV, XLSX, or TXT file directly with the paperclip button.'],
+                          ['Check a calculation', 'Work through an engineering equation with deterministic SymPy tools.'],
                           ['Create a report', 'Generate a DOCX, XLSX, PPTX, or PDF deliverable.'],
                         ].map(([title, hint]) => (
-                          <button key={title} onClick={() => title === 'Create a report' ? setShowArtifactForm(true) : setPrompt(`${title}: ${hint}`)} className="rounded-2xl border border-white/10 bg-[#252525] p-4 text-left transition hover:border-white/20 hover:bg-[#2c2c2c]">
+                          <button
+                            key={title}
+                            onClick={() => {
+                              if (title === 'Create a report') setShowArtifactForm(true)
+                              else if (title === 'Attach & analyze a file') chatFileInputRef.current?.click()
+                              else setPrompt(`${title}: ${hint}`)
+                            }}
+                            className="rounded-2xl border border-white/10 bg-[#252525] p-4 text-left transition hover:border-white/20 hover:bg-[#2c2c2c]"
+                          >
                             <span className="block text-sm font-medium text-neutral-100">{title}</span>
                             <span className="mt-1 block text-xs leading-relaxed text-neutral-400">{hint}</span>
                           </button>
@@ -736,7 +894,12 @@ export const App: React.FC = () => {
                           <div className={`min-w-0 ${message.role === 'user' ? 'max-w-[88%] rounded-3xl bg-[#303030] px-5 py-3.5 text-neutral-100' : 'max-w-full flex-1 pt-1 text-neutral-100'}`}>
                             {message.role === 'assistant' && message.content && (
                               <div className="mb-2.5 flex flex-wrap items-center gap-2 text-[11px]">
-                                {message.citationsVerified === true && (
+                                {message.modelUsed && (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 font-mono text-[10px] text-neutral-300">
+                                    {message.modelUsed}{typeof message.durationMs === 'number' ? ` · ${Math.round(message.durationMs)} ms` : ''}
+                                  </span>
+                                )}
+                                {message.citationsVerified === true && (message.citations?.length ?? 0) > 0 && (
                                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-700/70 bg-emerald-950/60 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
                                     <ShieldCheck className="h-3 w-3" />
                                     RETRIEVAL GUARD: CITATIONS VERIFIED ({message.citations?.length ?? 0})
@@ -780,7 +943,29 @@ export const App: React.FC = () => {
                       {agentStatus && agentRunning && <div className="pl-12 text-xs text-neutral-500">{agentStatus}{routeDecision ? ` · ${routeDecision.role}` : ''}</div>}
                       {sessionArtifacts.length > 0 && (
                         <div className="ml-12 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
-                          <div className="mb-3 flex items-center gap-2 text-sm font-medium text-neutral-200"><Download className="h-4 w-4 text-emerald-300" /> Generated files</div>
+                          <div className="mb-3 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-sm font-medium text-neutral-200"><Download className="h-4 w-4 text-emerald-300" /> Generated files</div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const lastAssistant = [...currentConversation.messages].reverse().find((m) => m.role === 'assistant')
+                                setApprovalTarget('Turbine Investigation Deliverable')
+                                setApprovalAction(`Publish official engineering assessment (${sessionArtifacts[0]?.filename})`)
+                                setApprovalEvidence(lastAssistant?.content?.slice(0, 1200) || 'Grounded findings verified against Knowledge Hub documents.')
+                                setApprovalArtifact(sessionArtifacts[0]?.filename || '')
+                                setApprovalNotice(null)
+                                setShowApprovalModal(true)
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 transition"
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5" /> Submit for Supervisor Approval
+                            </button>
+                          </div>
+                          {approvalNotice && (
+                            <div className="mb-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                              {approvalNotice}
+                            </div>
+                          )}
                           <div className="space-y-2">
                             {sessionArtifacts.map((artifact) => (
                               <div key={artifact.filename} className="flex items-center justify-between gap-4 rounded-xl bg-black/20 px-3 py-2.5 text-xs">
@@ -798,6 +983,29 @@ export const App: React.FC = () => {
                 <div className="shrink-0 bg-gradient-to-t from-[#212121] via-[#212121] to-transparent px-3 pb-3 pt-5 sm:px-6 sm:pb-5">
                   <div className="mx-auto max-w-3xl">
                     <div className="rounded-[28px] border border-white/15 bg-[#303030] shadow-xl shadow-black/20 focus-within:border-white/25">
+                      {attachedFile && (() => {
+                        const lower = attachedFile.filename.toLowerCase()
+                        const chipStyle = lower.endsWith('.csv') || lower.endsWith('.xlsx')
+                          ? 'text-emerald-300'
+                          : /\.(png|jpg|jpeg|webp|bmp|tiff)$/.test(lower)
+                            ? 'text-purple-300'
+                            : 'text-cyan-300'
+                        return (
+                          <div className="flex items-center justify-between border-b border-white/10 px-5 py-2 text-xs">
+                            <span className={`inline-flex items-center gap-2 ${chipStyle}`}>
+                              <Paperclip className="h-3.5 w-3.5" />
+                              <span>Attached & indexed: <strong>{attachedFile.filename}</strong> ({attachedFile.chunks} chunks)</span>
+                            </span>
+                            <button type="button" onClick={() => setAttachedFile(null)} className="text-neutral-400 hover:text-white">×</button>
+                          </div>
+                        )
+                      })()}
+                      <input
+                        ref={chatFileInputRef}
+                        type="file"
+                        onChange={(e) => void handleChatFileAttach(e)}
+                        className="hidden"
+                      />
                       <textarea
                         rows={2}
                         value={prompt}
@@ -814,12 +1022,18 @@ export const App: React.FC = () => {
                       />
                       <div className="flex items-center justify-between gap-3 px-3 pb-3">
                         <div className="flex min-w-0 items-center gap-2">
-                          <button type="button" onClick={() => setActiveTab('knowledge')} title="Open Knowledge Hub to add or inspect documents" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10"><Paperclip className="h-4 w-4" /></button>
-                          <button type="button" onClick={() => { setArtifactError(null); setShowArtifactForm(true) }} title="Create a downloadable report or spreadsheet" aria-label="Create a file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10"><FileText className="h-4 w-4" /></button>
+                          <button type="button" disabled={uploadingAttachment} onClick={() => chatFileInputRef.current?.click()} title="Attach and index a document into Knowledge Hub" aria-label="Attach file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10 disabled:opacity-50"><Paperclip className="h-4 w-4" /></button>
+                          <button type="button" onClick={() => {
+                            setArtifactError(null)
+                            const lastMsg = [...currentConversation.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
+                            if (lastMsg && !artifactContent.trim()) setArtifactContent(lastMsg.content)
+                            setShowArtifactForm(true)
+                          }} title="Create a downloadable report or spreadsheet" aria-label="Create a file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10"><FileText className="h-4 w-4" /></button>
                           <select value={roleOverride} onChange={(event) => setRoleOverride(event.target.value)} aria-label="Routing mode" className="max-w-[190px] rounded-full border border-white/10 bg-transparent px-3 py-2 text-[11px] text-neutral-300 outline-none hover:bg-white/5">
                             <option value="auto">Auto routing</option>
                             <option value="reasoning">Reasoning model</option>
                             <option value="coding">Coding model</option>
+                            <option value="vision">Vision / OCR model</option>
                           </select>
                           <span className="hidden text-[10px] text-neutral-500 lg:inline">Local model · verify important answers</span>
                         </div>
@@ -836,6 +1050,14 @@ export const App: React.FC = () => {
 
             {/* Other existing workbench areas remain available from the sidebar. */}
             {activeTab === 'knowledge' && <KnowledgeHub currentUser={currentUser} initialTarget={knowledgeTarget} onClearTarget={() => setKnowledgeTarget(null)} />}
+            {activeTab === 'telemetry' && (
+              <TelemetryAnalyzer
+                onSendToAI={(analysisPrompt) => {
+                  setPrompt(analysisPrompt)
+                  setActiveTab('workbench')
+                }}
+              />
+            )}
 
             {activeTab === 'sandbox' && (
               <div className="flex-1 overflow-y-auto p-6">
@@ -1011,6 +1233,7 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {activeTab === 'approvals' && <ApprovalsConsole currentUser={currentUser} />}
             {activeTab === 'benchmarks' && <BenchmarkDashboard currentUser={currentUser} />}
             {activeTab === 'integrations' && currentUser.role === 'admin' && <IntegrationConsole />}
           </main>
@@ -1050,7 +1273,83 @@ export const App: React.FC = () => {
             {artifactError && <p role="alert" className="mb-3 rounded-lg border border-red-900/70 bg-red-950/40 p-2.5 text-xs text-red-200">{artifactError}</p>}
             <div className="flex justify-end gap-2">
               <button type="button" disabled={artifactBusy} onClick={() => setShowArtifactForm(false)} className="rounded-lg border border-white/10 px-4 py-2 text-sm text-neutral-300 hover:bg-white/5">Cancel</button>
-              <button type="submit" disabled={artifactBusy || !artifactTitle.trim() || !artifactContent.trim()} className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50">{artifactBusy ? 'Generating...' : 'Generate file'}</button>
+              <button
+                type="button"
+                disabled={artifactBusy || agentRunning}
+                onClick={() => {
+                  const aiPrompt = `Generate a ${artifactFormat.toUpperCase()} (.${artifactFormat}) deliverable titled "${artifactTitle.trim() || 'Engineering Report'}" using verified facts from our Knowledge Hub documents.`
+                  setShowArtifactForm(false)
+                  setActiveTab('workbench')
+                  setPrompt(aiPrompt)
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-4 py-2 text-sm font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Draft Prompt for AI
+              </button>
+              <button type="submit" disabled={artifactBusy || !artifactTitle.trim() || !artifactContent.trim()} className="rounded-lg bg-white px-4 py-2 text-sm font-medium text-black disabled:opacity-50">{artifactBusy ? 'Generating...' : 'Export manually'}</button>
+            </div>
+          </form>
+        </div>
+      )}
+      {showApprovalModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !approvalBusy) setShowApprovalModal(false) }}>
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault()
+              setApprovalBusy(true)
+              try {
+                await api.createApproval({
+                  session_id: currentSessionId,
+                  action_type: approvalActionType,
+                  target_resource: approvalTarget.trim(),
+                  proposed_action: approvalAction.trim(),
+                  evidence_summary: approvalEvidence.trim(),
+                  citations: citationDetails,
+                  artifact_filename: approvalArtifact || null,
+                })
+                setShowApprovalModal(false)
+                setApprovalNotice('Submitted to Supervisor Approval Queue. Track status in the Approvals tab.')
+              } catch (err) {
+                setApprovalNotice(err instanceof Error ? err.message : 'Failed to submit approval')
+              } finally {
+                setApprovalBusy(false)
+              }
+            }}
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#202020] p-5 shadow-2xl space-y-3"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-semibold text-white">Submit for Supervisor Approval</h2>
+                <p className="mt-1 text-xs text-neutral-400">Separates advisory AI findings from authorized operational actions.</p>
+              </div>
+              <button type="button" onClick={() => setShowApprovalModal(false)} disabled={approvalBusy} className="rounded-lg px-2 py-1 text-neutral-400 hover:bg-white/10">×</button>
+            </div>
+            <label className="block text-xs text-neutral-300">
+              Action Type
+              <select value={approvalActionType} onChange={(e) => setApprovalActionType(e.target.value as typeof approvalActionType)} className="mt-1 w-full rounded-lg border border-white/10 bg-[#303030] p-2.5 text-sm text-white">
+                <option value="publish_engineering_assessment">Publish official engineering assessment</option>
+                <option value="schedule_maintenance_inspection">Schedule maintenance inspection</option>
+                <option value="flag_equipment_review">Flag equipment for safety review</option>
+              </select>
+            </label>
+            <label className="block text-xs text-neutral-300">
+              Target Equipment / Resource
+              <input value={approvalTarget} onChange={(e) => setApprovalTarget(e.target.value)} required className="mt-1 w-full rounded-lg border border-white/10 bg-[#303030] p-2.5 text-sm text-white" />
+            </label>
+            <label className="block text-xs text-neutral-300">
+              Proposed Operational Action
+              <input value={approvalAction} onChange={(e) => setApprovalAction(e.target.value)} required className="mt-1 w-full rounded-lg border border-white/10 bg-[#303030] p-2.5 text-sm text-white" />
+            </label>
+            <label className="block text-xs text-neutral-300">
+              Grounded Evidence Summary
+              <textarea value={approvalEvidence} onChange={(e) => setApprovalEvidence(e.target.value)} required rows={4} className="mt-1 w-full rounded-lg border border-white/10 bg-[#303030] p-2.5 text-xs text-white" />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" disabled={approvalBusy} onClick={() => setShowApprovalModal(false)} className="rounded-lg border border-white/10 px-4 py-2 text-sm text-neutral-300 hover:bg-white/5">Cancel</button>
+              <button type="submit" disabled={approvalBusy} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-black hover:bg-amber-400 disabled:opacity-50">{approvalBusy ? 'Submitting...' : 'Submit Approval Request'}</button>
             </div>
           </form>
         </div>

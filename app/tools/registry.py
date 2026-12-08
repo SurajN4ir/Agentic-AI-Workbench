@@ -131,7 +131,7 @@ class ToolRegistry:
                                 },
                                 "collection_id": {
                                     "type": "string",
-                                    "description": "Knowledge collection identifier (default: 'default').",
+                                    "description": "Optional collection filter. Omit or leave empty to search across all authorized collections.",
                                 },
                             },
                             "required": ["query"],
@@ -353,8 +353,10 @@ class ToolRegistry:
         query = str(input_data.get("query", "")).strip()
         if not query:
             return ToolResult(status=ToolStatus.ERROR, error="Search query cannot be empty.")
-        top_k = int(input_data.get("top_k", 4))
-        collection_id = str(input_data.get("collection_id", "default"))
+        top_k = int(input_data.get("top_k", 5))
+        raw_col = input_data.get("collection_id")
+        collection_id = str(raw_col).strip() if raw_col else None
+        owner_user_id = input_data.get("_owner_user_id")
 
         if db is None:
             from app.database import AsyncSessionLocal
@@ -364,7 +366,22 @@ class ToolRegistry:
         from app.knowledge.service import KnowledgeService
 
         service = KnowledgeService()
-        results = await service.search(db=db, query=query, top_k=top_k, collection_id=collection_id)
+        results = await service.search(
+            db=db,
+            query=query,
+            top_k=top_k,
+            collection_id=collection_id,
+            user_id=owner_user_id,
+        )
+        # Small local models often pass collection_id="default" even when user docs live in named collections.
+        if not results and collection_id and collection_id.lower() == "default":
+            results = await service.search(
+                db=db,
+                query=query,
+                top_k=top_k,
+                collection_id=None,
+                user_id=owner_user_id,
+            )
 
         if not results:
             return ToolResult(
@@ -670,10 +687,15 @@ class ToolRegistry:
 
         result: ToolResult
         try:
+            handler_input = (
+                {**input_data, "_owner_user_id": None if user.role == "admin" else user.id}
+                if name == "rag_search"
+                else input_data
+            )
             if inspect.iscoroutinefunction(tool.handler):
-                raw_res = await tool.handler(input_data, session_id, db=db)
+                raw_res = await tool.handler(handler_input, session_id, db=db)
             else:
-                raw_res = tool.handler(input_data, session_id)
+                raw_res = tool.handler(handler_input, session_id)
             result = raw_res if isinstance(raw_res, ToolResult) else ToolResult(status=ToolStatus.SUCCESS, data=raw_res)
         except Exception as exc:
             logger.exception("Error executing tool '%s': %s", name, exc)

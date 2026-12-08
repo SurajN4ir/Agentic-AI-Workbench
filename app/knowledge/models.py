@@ -17,7 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
-EMBEDDING_DIM = 768  # Standard dimension for nomic-embed-text
+EMBEDDING_DIM = 384  # Matches default local embedding model (all-minilm:l6-v2)
 
 
 class KnowledgeCollection(Base):

@@ -157,11 +157,13 @@ class KnowledgeService:
         parser = get_unified_parser()
         file_hash, sections = parser.parse(file_path)
 
-        # 2. Check for existing document with same hash in this collection (Deduplication)
+        # 2. Check for existing document with same hash in this collection for this tenant (Deduplication)
         stmt = select(KnowledgeDocument).where(
             KnowledgeDocument.file_hash == file_hash,
             KnowledgeDocument.collection_id == collection_id,
         )
+        if user_id is not None:
+            stmt = stmt.where(KnowledgeDocument.user_id == user_id)
         existing = (await db.execute(stmt)).scalars().first()
         if existing is not None:
             await self._mirror_document_to_qdrant(db, existing)
@@ -256,6 +258,7 @@ class KnowledgeService:
         top_k: int = 5,
         collection_id: str | None = None,
         min_similarity: float = 0.35,
+        user_id: uuid.UUID | None = None,
     ) -> list[SearchResult]:
         """Performs hybrid dense vector and sparse BM25 search with Reciprocal Rank Fusion."""
         clean_query = query.strip()
@@ -272,15 +275,30 @@ class KnowledgeService:
         if query_norm == 0.0:
             query_norm = 1.0
 
-        # Query chunks with joined document
+        # Query chunks with joined document (enforcing tenant user_id when provided)
         stmt = select(DocumentChunk, KnowledgeDocument).join(
             KnowledgeDocument,
             DocumentChunk.document_id == KnowledgeDocument.id,
         )
-        if collection_id:
-            stmt = stmt.where(KnowledgeDocument.collection_id == collection_id)
+        if user_id is not None:
+            stmt = stmt.where(KnowledgeDocument.user_id == user_id)
+        all_rows = (await db.execute(stmt)).all()
+        if not all_rows:
+            return []
 
-        rows = (await db.execute(stmt)).all()
+        # Scope to explicitly named document(s) if the query mentions a filename
+        query_lower = clean_query.casefold()
+        matching_doc_ids = {
+            doc.id for _chunk, doc in all_rows if doc.filename and doc.filename.casefold() in query_lower
+        }
+        effective_min_similarity = min_similarity
+        if matching_doc_ids:
+            rows = [(chunk, doc) for chunk, doc in all_rows if doc.id in matching_doc_ids]
+            effective_min_similarity = 0.0
+        elif collection_id:
+            rows = [(chunk, doc) for chunk, doc in all_rows if doc.collection_id == collection_id]
+        else:
+            rows = [(chunk, doc) for chunk, doc in all_rows]
         if not rows:
             return []
 
@@ -344,7 +362,7 @@ class KnowledgeService:
 
             # Calibrated blended similarity preserving cosine scale for downstream consumers
             blended_sim = 0.5 * max(dense_sim, 0.0) + 0.3 * min(s_sparse / 5.0, 1.0) + 0.2 * min(rrf_score * 50.0, 1.0)
-            if dense_sim >= min_similarity or (s_sparse >= 1.5 and blended_sim >= min_similarity):
+            if dense_sim >= effective_min_similarity or (s_sparse >= 1.5 and blended_sim >= effective_min_similarity):
                 scored_results.append(
                     SearchResult(
                         chunk_id=chunk.id,
@@ -381,11 +399,14 @@ class KnowledgeService:
         self,
         db: AsyncSession,
         collection_id: str | None = None,
+        user_id: uuid.UUID | None = None,
     ) -> list[KnowledgeDocument]:
-        """Lists ingested knowledge documents, optionally filtered by collection."""
+        """Lists ingested knowledge documents, optionally filtered by collection and tenant user_id."""
         stmt = select(KnowledgeDocument)
         if collection_id:
             stmt = stmt.where(KnowledgeDocument.collection_id == collection_id)
+        if user_id is not None:
+            stmt = stmt.where(KnowledgeDocument.user_id == user_id)
         stmt = stmt.order_by(KnowledgeDocument.created_at.desc())
         return list((await db.execute(stmt)).scalars().all())
 
@@ -428,9 +449,18 @@ class KnowledgeService:
 
     # ─── Collection Management ──────────────────────────────────────────────
 
-    async def list_collections(self, db: AsyncSession) -> list[dict[str, Any]]:
-        """Lists all collections with aggregated statistics (doc count, chunks, bytes)."""
-        stmt_colls = select(KnowledgeCollection).order_by(KnowledgeCollection.name.asc())
+    async def list_collections(
+        self,
+        db: AsyncSession,
+        user_id: uuid.UUID | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lists collections with aggregated statistics (scoped to user_id when non-admin)."""
+        stmt_colls = select(KnowledgeCollection)
+        if user_id is not None:
+            stmt_colls = stmt_colls.where(
+                (KnowledgeCollection.user_id == user_id) | (KnowledgeCollection.name == "default")
+            )
+        stmt_colls = stmt_colls.order_by(KnowledgeCollection.name.asc())
         explicit_colls = {c.name: c for c in (await db.execute(stmt_colls)).scalars().all()}
 
         stmt_stats = select(
@@ -440,7 +470,10 @@ class KnowledgeService:
             func.sum(KnowledgeDocument.file_size_bytes).label("total_bytes"),
             func.min(KnowledgeDocument.created_at).label("first_created"),
             func.max(KnowledgeDocument.updated_at).label("last_updated"),
-        ).group_by(KnowledgeDocument.collection_id)
+        )
+        if user_id is not None:
+            stmt_stats = stmt_stats.where(KnowledgeDocument.user_id == user_id)
+        stmt_stats = stmt_stats.group_by(KnowledgeDocument.collection_id)
         stats_rows = (await db.execute(stmt_stats)).all()
 
         stats_map: dict[str, dict[str, Any]] = {}

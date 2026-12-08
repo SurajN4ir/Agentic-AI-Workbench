@@ -1,5 +1,5 @@
 import type { HealthStatus, TokenResponse, User } from '../types/auth'
-import type { AgentRunResponse, ArtifactInfo, KnowledgeDoc, SearchResult } from '../types/workbench'
+import type { AgentRunResponse, ArtifactInfo, CitationDetail, KnowledgeDoc, RouteDecision, SearchResult, ToolResultItem } from '../types/workbench'
 import type {
   BenchmarkCase,
   BenchmarkProgress,
@@ -475,6 +475,128 @@ class ApiClient {
     })
     if (!res.ok) throw new Error('Failed to fetch benchmark progress')
     return res.json()
+  }
+
+  // --- Persistent Sessions ---
+  async listSessions(limit: number = 30): Promise<Array<{
+    id: string
+    user_id: string
+    title: string
+    created_at: string
+    updated_at: string
+  }>> {
+    const res = await fetch(`/api/v1/sessions?limit=${limit}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async getSessionDetail(sessionId: string): Promise<{
+    session: { id: string; user_id: string; title: string; created_at: string; updated_at: string }
+    messages: Array<{
+      id: string
+      role: 'user' | 'assistant'
+      content: string
+      model_used?: string | null
+      duration_ms?: number | null
+      route_decision?: RouteDecision | null
+      tool_results?: ToolResultItem[] | null
+      citations?: CitationDetail[] | null
+      citations_verified?: boolean | null
+      artifacts?: ArtifactInfo[] | null
+      created_at: string
+    }>
+  }> {
+    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to load session' }))
+      throw new Error(err.detail || 'Failed to load session')
+    }
+    return res.json()
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) throw new Error('Failed to delete session')
+  }
+
+  // --- Human Approvals ---
+  async listApprovals(statusFilter?: 'pending' | 'approved' | 'rejected'): Promise<Array<{
+    id: string
+    session_id: string | null
+    requested_by_user_id: string
+    requested_by_username: string
+    action_type: string
+    target_resource: string
+    proposed_action: string
+    evidence_summary: string
+    citations: CitationDetail[] | null
+    artifact_filename: string | null
+    status: 'pending' | 'approved' | 'rejected'
+    reviewer_username: string | null
+    reviewer_comment: string | null
+    authorization_digest: string | null
+    created_at: string
+    decided_at: string | null
+  }>> {
+    const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : ''
+    const res = await fetch(`/api/v1/approvals${qs}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) throw new Error('Failed to fetch approvals')
+    return res.json()
+  }
+
+  async createApproval(payload: {
+    session_id?: string | null
+    action_type: 'publish_engineering_assessment' | 'schedule_maintenance_inspection' | 'flag_equipment_review'
+    target_resource: string
+    proposed_action: string
+    evidence_summary: string
+    citations?: CitationDetail[] | null
+    artifact_filename?: string | null
+  }): Promise<{
+    id: string
+    status: string
+    target_resource: string
+    proposed_action: string
+  }> {
+    const res = await fetch('/api/v1/approvals', {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to submit approval' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to submit approval')
+    return data
+  }
+
+  async decideApproval(
+    approvalId: string,
+    decision: 'approved' | 'rejected',
+    comment: string = ''
+  ): Promise<{
+    id: string
+    status: 'approved' | 'rejected'
+    reviewer_username: string | null
+    reviewer_comment: string | null
+    authorization_digest: string | null
+    decided_at: string | null
+  }> {
+    const res = await fetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ decision, comment }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to record decision' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to record decision')
+    return data
   }
 }
 

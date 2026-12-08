@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 SUPPORTED_FORMATS = {"docx", "xlsx", "pptx", "pdf", "markdown"}
@@ -35,6 +36,13 @@ def normalize_doc_gen_input(input_data: Any) -> tuple[dict[str, Any] | None, str
     raw_sections = input_data.get("sections", [])
     if raw_sections is None:
         raw_sections = []
+    if isinstance(raw_sections, str) and raw_sections.strip().startswith("["):
+        try:
+            parsed = json.loads(raw_sections.strip())
+            if isinstance(parsed, list):
+                raw_sections = parsed
+        except json.JSONDecodeError:
+            pass
     if not isinstance(raw_sections, list):
         return None, "Validation failed: 'sections' must be a list of section objects."
 

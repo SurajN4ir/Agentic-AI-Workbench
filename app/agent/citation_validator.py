@@ -433,8 +433,27 @@ class CitationValidator:
             return CitationValidationResult(is_valid=True, sanitized_response=response_text)
 
         chunks = self.extract_evidence_chunks(tool_results)
+        chunks_by_source: dict[str, list[EvidenceChunk]] = {}
+        for c in chunks:
+            chunks_by_source.setdefault(c.source.casefold(), []).append(c)
         ground_truth_sources = {c.source for c in chunks}
         conflicts = self.detect_conflicting_evidence(chunks)
+
+        # Grounded numeric outputs from successful math_eval tool calls
+        math_eval_numbers: set[str] = set()
+        for res in tool_results:
+            tname = res.get("tool_name") or res.get("tool")
+            if tname == "math_eval" and res.get("status") == "success":
+                out_str = str(res.get("output") or "")
+                math_eval_numbers.update(self.extract_numbers(out_str))
+                try:
+                    num_val = float(out_str.strip())
+                    for dec in range(0, 5):
+                        formatted = f"{num_val:.{dec}f}".rstrip("0").rstrip(".") if dec > 0 else f"{num_val:.0f}"
+                        if formatted:
+                            math_eval_numbers.add(formatted)
+                except (ValueError, TypeError):
+                    pass
 
         # Split response into sentences for granular claim attribution
         raw_sentences = re.split(r"(?<=[.!?])\s+", response_text)
@@ -463,6 +482,14 @@ class CitationValidator:
                         reason="Document and chunk identifiers must come from retrieval metadata, not model-written text.",
                     )
                 )
+            # Precompute union of cited chunks in this sentence for multi-source synthesis claims
+            sent_cited_chunks: list[EvidenceChunk] = []
+            claim_without_any_cits = sent
+            for m_all in matches:
+                claim_without_any_cits = claim_without_any_cits.replace(m_all.group(0).strip(), "")
+                s_key = m_all.group(1).strip().strip("'\"` ").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+                sent_cited_chunks.extend(chunks_by_source.get(s_key, []))
+
             for match in matches:
                 total_citations_found += 1
                 raw_cit = match.group(0).strip()
@@ -470,8 +497,8 @@ class CitationValidator:
                 page_str = match.group(2) if len(match.groups()) >= 2 and match.group(2) else None
                 page_num = int(page_str) if page_str and page_str.isdigit() else None
 
-                # Extract quantities and unitless numbers from the claim portion (excluding citation block)
-                claim_text = sent.replace(raw_cit, "")
+                # Extract quantities and unitless numbers from the claim portion (excluding citation blocks)
+                claim_text = claim_without_any_cits
                 sent_quantities = self.extract_quantities(claim_text)
                 sent_qty_spans = [(q.start, q.end) for q in sent_quantities]
                 sent_numbers = self.extract_numbers(claim_text)
@@ -564,8 +591,11 @@ class CitationValidator:
                 # 4. Numerical & unit-aware claim grounding check
                 target_chunks = [c for c in matching_chunks if (page_num is None or c.page == page_num or c.page is None)]
                 target_best_chunk = target_chunks[0] if target_chunks else best_chunk
-                gt_numbers: set[str] = set().union(*(c.numbers for c in target_chunks)) if target_chunks else set()
-                gt_quantities: list[Quantity] = [q for c in target_chunks for q in c.quantities] if target_chunks else []
+                combined_chunks = sent_cited_chunks if len(matches) > 1 and sent_cited_chunks else target_chunks
+                gt_numbers: set[str] = (
+                    set().union(*(c.numbers for c in combined_chunks)) if combined_chunks else set()
+                ) | math_eval_numbers
+                gt_quantities: list[Quantity] = [q for c in combined_chunks for q in c.quantities] if combined_chunks else []
 
                 unit_mismatches: list[str] = []
                 unsupported_qty_texts: list[str] = []
@@ -674,9 +704,12 @@ class CitationValidator:
                     continue
 
                 claim_tokens = self._claim_tokens(claim_text)
-                evidence_tokens = self._claim_tokens(evidence_text)
+                target_evidence_tokens = self._claim_tokens(evidence_text)
+                combined_evidence_text = "\n".join(c.content for c in combined_chunks)
+                evidence_tokens = self._claim_tokens(combined_evidence_text)
                 overlap = claim_tokens & evidence_tokens
-                if not claim_tokens or not overlap or len(overlap) / len(claim_tokens) < 0.5:
+                target_overlap = claim_tokens & target_evidence_tokens
+                if not claim_tokens or not target_overlap or not overlap or len(overlap) / len(claim_tokens) < 0.5:
                     status = CitationSupportStatus.UNVERIFIABLE_SEMANTIC
                     reason = "The cited chunk has insufficient informative-word overlap with the claim; semantic entailment is not established."
                     ungrounded.append(f"{src_file}(claim_not_lexically_linked)")

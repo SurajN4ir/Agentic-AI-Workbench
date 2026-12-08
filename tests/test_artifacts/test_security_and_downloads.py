@@ -15,6 +15,7 @@ from app.artifacts.generator import ArtifactGenerator
 from app.artifacts.models import ReportSpec, TextBlock
 from app.identity.models import User
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.conftest import auth_headers
 
@@ -29,6 +30,7 @@ async def test_artifact_listing_and_download(
     client: AsyncClient,
     test_user: User,
     session_id: str,
+    db_session: AsyncSession,
 ):
     """Verifies artifact creation, directory discovery, and authenticated file download."""
     # 1. Generate an artifact
@@ -40,6 +42,12 @@ async def test_artifact_listing_and_download(
     ArtifactGenerator.generate_docx(spec, session_id)
 
     headers = auth_headers(test_user)
+
+    # Register session ownership in DB (matching real agent/artifact workflow)
+    from app.sessions.service import ensure_session
+
+    await ensure_session(db_session, session_id=session_id, user_id=test_user.id)
+    await db_session.commit()
 
     # 2. List artifacts
     list_resp = await client.get(f"/api/v1/artifacts/{session_id}", headers=headers)

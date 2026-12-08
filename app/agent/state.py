@@ -22,6 +22,7 @@ class WorkbenchState(TypedDict, total=False):
     user_role: str
     username: str
     prompt: str
+    history: list[dict[str, str]]
     file_metadata: list[dict[str, Any]]
     route_decision: dict[str, Any] | None
     model_tag: str

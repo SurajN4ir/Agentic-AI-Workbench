@@ -20,17 +20,41 @@ from app.audit.service import emit_event
 from app.database import get_db
 from app.identity.dependencies import get_current_user
 from app.identity.models import User
+from app.sessions.models import WorkbenchSession
+from app.sessions.service import ensure_session
 
 router = APIRouter(prefix="/artifacts", tags=["Deliverables & Artifacts"])
 
 
-async def _verify_session_ownership(session_id: str, current_user: User, db: AsyncSession) -> None:
-    """Enforces multi-tenant workspace containment: non-admins cannot access other users' session artifacts."""
+async def _verify_session_ownership(
+    session_id: str,
+    current_user: User,
+    db: AsyncSession,
+    *,
+    allow_claim: bool = False,
+) -> None:
+    """Enforces fail-closed multi-tenant workspace containment on session artifacts."""
     if current_user.role == "admin":
+        if allow_claim:
+            await ensure_session(db, session_id=session_id, user_id=current_user.id, is_admin=True)
         return
-    stmt = select(AuditEvent.user_id).where(AuditEvent.resource_id == session_id).limit(1)
-    owner_id = (await db.execute(stmt)).scalar_one_or_none()
-    if owner_id is not None and str(owner_id) != str(current_user.id):
+
+    sess_stmt = select(WorkbenchSession.user_id).where(WorkbenchSession.id == session_id).limit(1)
+    owner_id = (await db.execute(sess_stmt)).scalar_one_or_none()
+    if owner_id is None:
+        audit_stmt = select(AuditEvent.user_id).where(AuditEvent.resource_id == session_id).limit(1)
+        owner_id = (await db.execute(audit_stmt)).scalar_one_or_none()
+
+    if owner_id is None:
+        if allow_claim:
+            await ensure_session(db, session_id=session_id, user_id=current_user.id, is_admin=False)
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: Session '{session_id}' has no verified owner.",
+        )
+
+    if str(owner_id) != str(current_user.id):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: Session '{session_id}' belongs to another user.",
@@ -108,7 +132,9 @@ async def generate_artifact(
     fmt = request.format.lower()
 
     if request.session_id:
-        await _verify_session_ownership(request.session_id, current_user, db)
+        await _verify_session_ownership(request.session_id, current_user, db, allow_claim=True)
+    else:
+        await ensure_session(db, session_id=session_id, user_id=current_user.id, is_admin=(current_user.role == "admin"))
 
     try:
         if fmt == "docx":

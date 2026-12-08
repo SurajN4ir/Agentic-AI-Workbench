@@ -192,14 +192,52 @@ class ReindexStatusResponse(BaseModel):
 # ─── Collection Routes ────────────────────────────────────────────────────────
 
 
+def _ensure_doc_access(doc: Any, current_user: User) -> None:
+    """Fail-closed tenant ownership check for knowledge documents."""
+    if current_user.role == "admin":
+        return
+    if doc.user_id is None or doc.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: document belongs to another user or workspace.",
+        )
+
+
+async def _ensure_collection_access(
+    db: AsyncSession,
+    name: str,
+    current_user: User,
+) -> None:
+    """Fail-closed tenant ownership check for knowledge collections."""
+    if current_user.role == "admin" or name.strip() == "default":
+        return
+    from sqlalchemy import select
+
+    from app.knowledge.models import KnowledgeCollection
+
+    stmt = select(KnowledgeCollection).where(KnowledgeCollection.name == name.strip())
+    coll = (await db.execute(stmt)).scalars().first()
+    if coll is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Collection '{name}' not found.",
+        )
+    if coll.user_id is None or coll.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Permission denied: collection belongs to another user or workspace.",
+        )
+
+
 @router.get("/collections", response_model=list[CollectionSummary])
 async def list_collections(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     service: KnowledgeService = Depends(get_knowledge_service),
 ) -> list[CollectionSummary]:
-    """Lists all knowledge collections with aggregated statistics."""
-    colls = await service.list_collections(db)
+    """Lists knowledge collections scoped to the authenticated user (or all for admin)."""
+    owner_filter = None if current_user.role == "admin" else current_user.id
+    colls = await service.list_collections(db, user_id=owner_filter)
     return [CollectionSummary(**c) for c in colls]
 
 
@@ -243,6 +281,7 @@ async def update_collection(
     service: KnowledgeService = Depends(get_knowledge_service),
 ) -> CollectionSummary:
     """Updates collection name or description, re-pointing documents if renamed."""
+    await _ensure_collection_access(db, name, current_user)
     try:
         coll = await service.update_collection(
             db=db,
@@ -254,7 +293,8 @@ async def update_collection(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
 
     # Fetch stats
-    colls = await service.list_collections(db)
+    owner_filter = None if current_user.role == "admin" else current_user.id
+    colls = await service.list_collections(db, user_id=owner_filter)
     target_stat = next((c for c in colls if c["name"] == coll.name), None)
     if not target_stat:
         return CollectionSummary(
@@ -281,6 +321,7 @@ async def delete_collection(
     service: KnowledgeService = Depends(get_knowledge_service),
 ) -> None:
     """Deletes a collection after safely reassigning or deleting its documents."""
+    await _ensure_collection_access(db, name, current_user)
     try:
         await service.delete_collection(
             db=db,
@@ -363,8 +404,9 @@ async def list_documents(
     db: AsyncSession = Depends(get_db),
     service: KnowledgeService = Depends(get_knowledge_service),
 ) -> list[DocumentDetail]:
-    """Lists ingested knowledge documents with full metadata."""
-    docs = await service.list_documents(db=db, collection_id=collection_id)
+    """Lists ingested knowledge documents scoped to the authenticated user (or all for admin)."""
+    owner_filter = None if current_user.role == "admin" else current_user.id
+    docs = await service.list_documents(db=db, collection_id=collection_id, user_id=owner_filter)
     return [
         DocumentDetail(
             id=d.id,
@@ -399,6 +441,7 @@ async def get_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Document with ID '{doc_id}' not found.",
         )
+    _ensure_doc_access(doc, current_user)
     return DocumentDetail(
         id=doc.id,
         filename=doc.filename,
@@ -467,6 +510,7 @@ async def delete_document(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Document with ID '{doc_id}' not found.",
         )
+    _ensure_doc_access(doc, current_user)
     if current_user.role != "admin" and doc.user_id and doc.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied")
 
@@ -496,6 +540,7 @@ async def list_document_chunks(
     doc = await service.get_document(db, doc_id)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    _ensure_doc_access(doc, current_user)
 
     chunks, total = await service.list_document_chunks(
         db=db,
@@ -546,6 +591,7 @@ async def get_chunk_detail(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chunk not found")
 
     chunk, doc = res
+    _ensure_doc_access(doc, current_user)
     return ChunkDetail(
         id=chunk.id,
         document_id=doc.id,
@@ -618,6 +664,7 @@ async def get_reindex_status(
     doc = await service.get_document(db, doc_id)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    _ensure_doc_access(doc, current_user)
 
     stat = service.get_reindex_status(doc_id)
     return ReindexStatusResponse(
@@ -638,13 +685,15 @@ async def search_knowledge(
     db: AsyncSession = Depends(get_db),
     service: KnowledgeService = Depends(get_knowledge_service),
 ) -> SearchResponse:
-    """Searches the knowledge base using semantic vector retrieval with source citations."""
+    """Searches the knowledge base using semantic vector retrieval with tenant isolation."""
+    owner_filter = None if current_user.role == "admin" else current_user.id
     results: list[SearchResult] = await service.search(
         db=db,
         query=payload.query,
         top_k=payload.top_k,
         collection_id=payload.collection_id,
         min_similarity=payload.min_similarity,
+        user_id=owner_filter,
     )
 
     items = [

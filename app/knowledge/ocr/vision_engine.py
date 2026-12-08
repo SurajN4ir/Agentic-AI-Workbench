@@ -28,6 +28,8 @@ OCR_MAX_PNG_BYTES = 20 * 1024 * 1024
 OCR_REQUEST_TIMEOUT_SECONDS = 60.0
 OCR_AVAILABILITY_CACHE_SECONDS = 2.0
 OCR_OOM_RETRY_GPU_LAYERS = 28
+OCR_CPU_FALLBACK_GPU_LAYERS = 0
+OCR_CPU_FALLBACK_TIMEOUT_SECONDS = 120.0
 
 
 def preprocess_small_ocr_image(image: Image.Image) -> Image.Image:
@@ -197,7 +199,19 @@ class VisionModelOCREngine(BaseOCREngine):
 
             with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
                 resp = client.post(f"{self.base_url}/api/generate", json=payload)
-                if _is_oom_response(resp):
+                if _is_cuda_init_failure(resp):
+                    retry_payload = {**payload, "options": {**payload["options"], "num_gpu": OCR_CPU_FALLBACK_GPU_LAYERS}}
+                    logger.warning(
+                        "Ollama reported CUDA/server failure for %s; retrying once with num_gpu=%d (CPU fallback)",
+                        self.model_tag,
+                        OCR_CPU_FALLBACK_GPU_LAYERS,
+                    )
+                    with httpx.Client(
+                        transport=self._transport,
+                        timeout=max(self._timeout, OCR_CPU_FALLBACK_TIMEOUT_SECONDS),
+                    ) as retry_client:
+                        resp = retry_client.post(f"{self.base_url}/api/generate", json=retry_payload)
+                elif _is_oom_response(resp):
                     retry_payload = {**payload, "options": {**payload["options"], "num_gpu": OCR_OOM_RETRY_GPU_LAYERS}}
                     logger.warning(
                         "Ollama reported model-load OOM for %s; retrying once with %d GPU layers",
@@ -339,6 +353,20 @@ def _is_oom_response(response: httpx.Response) -> bool:
         return False
     detail = (_response_detail(response) or "").lower()
     return any(marker in detail for marker in ("out of memory", "out-of-memory", "failed to allocate", "cudamalloc failed"))
+
+
+def _is_cuda_init_failure(response: httpx.Response) -> bool:
+    if response.status_code < 500:
+        return False
+    detail = (_response_detail(response) or "").lower()
+    return any(
+        marker in detail
+        for marker in (
+            "cuda error",
+            "shared object initialization failed",
+            "llama-server process has terminated",
+        )
+    )
 
 
 def _failed_result(failure: OCRFailure, engine: str = "vision_model_error") -> OCRResult:

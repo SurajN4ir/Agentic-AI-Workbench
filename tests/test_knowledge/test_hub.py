@@ -183,7 +183,7 @@ class TestKnowledgeHub:
         assert chunk_data["total_chunks"] >= 2
         items = chunk_data["items"]
         assert len(items) >= 2
-        assert items[0]["embedding_dim"] == 768
+        assert items[0]["embedding_dim"] == 384
         assert "content_preview" in items[0]
 
         first_chunk_id = items[0]["id"]

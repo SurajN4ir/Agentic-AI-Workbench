@@ -22,6 +22,7 @@ from app.models.base import BaseModelProvider
 from app.models.registry import get_default_provider
 from app.routing.schemas import RouteDecision
 from app.routing.service import TaskRouter
+from app.sessions.service import append_exchange, ensure_session
 from app.tools.registry import ToolRegistry, get_tool_registry
 
 logger = logging.getLogger("sovereign.agent.service")
@@ -54,6 +55,14 @@ class AgentService:
         """Executes a complete agent task run and returns structured results."""
         start_time = time.perf_counter()
         session_id = request.session_id or str(uuid.uuid4())
+        if db is not None:
+            await ensure_session(
+                db=db,
+                session_id=session_id,
+                user_id=user.id,
+                title=request.prompt[:60],
+                is_admin=(user.role == "admin"),
+            )
 
         builder = AgentGraphBuilder(
             provider=self.provider,
@@ -128,6 +137,13 @@ class AgentService:
         evidence_fallback_used = False
         if not val_result.is_valid:
             excerpt = citation_validator.build_retrieved_excerpt(request.prompt, tool_results)
+            if excerpt is None and any(
+                kw in request.prompt.casefold()
+                for kw in ("summarize", "summary", "key findings", "overview", "highlights")
+            ):
+                excerpt = citation_validator.build_retrieved_excerpt(
+                    request.prompt, tool_results, minimum_overlap=0.0
+                )
             if excerpt:
                 excerpt_text, excerpt_source = excerpt
                 fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
@@ -207,6 +223,21 @@ class AgentService:
                     },
                     summary=f"Citation validation: {len(val_result.verified_citations)} verified, {len(val_result.ungrounded_citations)} flagged",
                 )
+            await append_exchange(
+                db=db,
+                session_id=session_id,
+                user_id=user.id,
+                is_admin=(user.role == "admin"),
+                user_prompt=request.prompt,
+                assistant_response=final_response_text,
+                model_used=final_state.get("model_tag", "llama3.2:latest"),
+                duration_ms=round(duration_ms, 2),
+                route_decision=typed_decision.model_dump() if hasattr(typed_decision, "model_dump") else None,
+                tool_results=tool_results,
+                citations=[c.model_dump() for c in citation_details],
+                citations_verified=citations_verified_flag,
+                artifacts=artifacts,
+            )
 
         return AgentRunResponse(
             session_id=session_id,
@@ -245,6 +276,14 @@ class AgentService:
         """
         start_time = time.perf_counter()
         session_id = request.session_id or str(uuid.uuid4())
+        if db is not None:
+            await ensure_session(
+                db=db,
+                session_id=session_id,
+                user_id=user.id,
+                title=request.prompt[:60],
+                is_admin=(user.role == "admin"),
+            )
 
         yield {
             "event": "status",
@@ -343,6 +382,13 @@ class AgentService:
                     if not val_res.is_valid:
                         validator = CitationValidator()
                         excerpt = validator.build_retrieved_excerpt(request.prompt, all_tool_results)
+                        if excerpt is None and any(
+                            kw in request.prompt.casefold()
+                            for kw in ("summarize", "summary", "key findings", "overview", "highlights")
+                        ):
+                            excerpt = validator.build_retrieved_excerpt(
+                                request.prompt, all_tool_results, minimum_overlap=0.0
+                            )
                         if excerpt:
                             excerpt_text, excerpt_source = excerpt
                             fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
@@ -376,11 +422,27 @@ class AgentService:
                         for d in val_res.details
                         if d.status.value == "SUPPORTED"
                     ]
+                    if db is not None:
+                        await append_exchange(
+                            db=db,
+                            session_id=session_id,
+                            user_id=user.id,
+                            is_admin=(user.role == "admin"),
+                            user_prompt=request.prompt,
+                            assistant_response=final_text,
+                            model_used=node_update.get("model_tag") or "llama3.2:latest",
+                            duration_ms=round(duration_ms, 2),
+                            tool_results=all_tool_results,
+                            citations=stream_details,
+                            citations_verified=val_res.is_valid,
+                            artifacts=node_update.get("artifacts", []),
+                        )
                     yield {
                         "event": "done",
                         "data": {
                             "response": final_text,
                             "status": node_update.get("status"),
+                            "model_used": node_update.get("model_tag") or "llama3.2:latest",
                             "duration_ms": round(duration_ms, 2),
                             "citations_verified": val_res.is_valid,
                             "verified_citations": val_res.verified_citations,

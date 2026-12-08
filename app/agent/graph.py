@@ -169,8 +169,24 @@ class AgentGraphBuilder:
         route_decision = state.get("route_decision") or {}
 
         # Get permitted tool schemas for the caller's RBAC role
-        tool_schemas = self.tool_registry.get_tool_schemas_for_role(user_role)
-        available_tool_names = {t["name"] for t in self.tool_registry.list_tools_for_role(user_role)}
+        prompt_clean = re.sub(r"[^\w\s]", "", str(state.get("prompt", "")).strip().casefold())
+        prompt_clean = re.sub(r"\s+", " ", prompt_clean)
+        is_pure_greeting = not state.get("file_metadata") and bool(
+            re.match(
+                r"^(hi+|hello+|hey+|yo|sup|ok+|okay|thanks|thank you|"
+                r"good (morning|afternoon|evening)|how are (you|u)|"
+                r"who are you|what (all )?can you do|what do you do|"
+                r"how can you help( me)?|tell me about yourself|"
+                r"what are your capabilities|help)$",
+                prompt_clean,
+            )
+        )
+        if is_pure_greeting:
+            tool_schemas = []
+            available_tool_names: set[str] = set()
+        else:
+            tool_schemas = self.tool_registry.get_tool_schemas_for_role(user_role)
+            available_tool_names = {t["name"] for t in self.tool_registry.list_tools_for_role(user_role)}
 
         try:
             chat_resp = await self.provider.chat(
@@ -532,6 +548,49 @@ class AgentGraphBuilder:
 
             # Validate arguments before execution
             validation_err = self._validate_tool_arguments(tool_name, raw_args)
+            if tool_name == "doc_gen":
+                user_prompt_text = str(state.get("prompt", ""))
+                output_filename = str(raw_args.get("filename") or "").strip().lower()
+                mentioned_files = [
+                    f
+                    for f in re.findall(
+                        r"[\w\-.]+\.(?:txt|pdf|docx|doc|xlsx|csv|md|json|py|sql|yaml|yml)",
+                        user_prompt_text,
+                        flags=re.IGNORECASE,
+                    )
+                    if f.lower() != output_filename
+                ]
+                prior_rag = any(
+                    (tr.get("tool_name") or tr.get("tool")) == "rag_search"
+                    for tr in tool_results
+                )
+                if not prior_rag and self.db is not None and state.get("session_id"):
+                    from sqlalchemy import select
+
+                    from app.sessions.models import WorkbenchMessage
+
+                    hist_rows = (
+                        await self.db.execute(
+                            select(WorkbenchMessage.tool_results_json).where(
+                                WorkbenchMessage.session_id == state["session_id"],
+                                WorkbenchMessage.role == "assistant",
+                            )
+                        )
+                    ).scalars().all()
+                    for tr_list in hist_rows:
+                        if isinstance(tr_list, list) and any(
+                            (tr.get("tool_name") or tr.get("tool")) == "rag_search"
+                            for tr in tr_list
+                            if isinstance(tr, dict)
+                        ):
+                            prior_rag = True
+                            break
+                if mentioned_files and not prior_rag:
+                    validation_err = (
+                        f"You must call `rag_search` first to retrieve verified facts from "
+                        f"{', '.join(mentioned_files)} before calling `doc_gen`."
+                    )
+
             if validation_err:
                 tool_result = ToolResult(
                     status=ToolStatus.ERROR,
@@ -539,6 +598,17 @@ class AgentGraphBuilder:
                     metadata={"tool_name": tool_name, "validation_failed": True},
                 )
             else:
+                if tool_name == "rag_search":
+                    q_text = str(raw_args.get("query", ""))
+                    user_prompt_text = str(state.get("prompt", ""))
+                    mentioned_files = re.findall(
+                        r"[\w\-.]+\.(?:txt|pdf|docx|doc|xlsx|csv|md|json|py|sql|yaml|yml|png|jpg|jpeg)",
+                        user_prompt_text,
+                        flags=re.IGNORECASE,
+                    )
+                    missing_files = [f for f in mentioned_files if f.casefold() not in q_text.casefold()]
+                    if missing_files:
+                        raw_args = {**raw_args, "query": f"{q_text} {' '.join(missing_files)}".strip()}
                 # Execute tool through secure RBAC-enforcing ToolRegistry
                 tool_result = await self.tool_registry.execute_tool(
                     name=tool_name,
