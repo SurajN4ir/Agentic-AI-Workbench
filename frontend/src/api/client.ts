@@ -518,6 +518,67 @@ class ApiClient {
     return res.json()
   }
 
+  async retryIngestionJob(jobId: string): Promise<{
+    id: string
+    document_id: string | null
+    filename: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+  }> {
+    const headers: Record<string, string> = {}
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`
+    const res = await fetch(`/api/v1/knowledge/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: 'POST',
+      headers,
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to retry job' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to retry job')
+    return data
+  }
+
+  async uploadDocumentAsync(file: File, collectionId: string = 'default'): Promise<{
+    id: string
+    document_id: string | null
+    filename: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+  }> {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('collection_id', collectionId)
+    const headers: Record<string, string> = {}
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`
+    const res = await fetch('/api/v1/knowledge/upload-async', {
+      method: 'POST',
+      headers,
+      body: formData,
+    })
+    const data = await res.json().catch(() => ({ detail: 'Upload failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Upload failed')
+    return data
+  }
+
+  async getIngestionJob(jobId: string): Promise<{
+    id: string
+    document_id: string | null
+    filename: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+  }> {
+    const res = await fetch(`/api/v1/knowledge/jobs/${encodeURIComponent(jobId)}`, {
+      headers: this.getHeaders(),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to fetch job' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to fetch job')
+    return data
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',

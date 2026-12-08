@@ -306,13 +306,29 @@ export const App: React.FC = () => {
     event.target.value = ''
     if (!file) return
     setUploadingAttachment(true)
-    setAgentStatus(`Uploading & indexing '${file.name}' into Knowledge Hub...`)
+    setAgentStatus(`Queueing multimodal ingestion for '${file.name}'...`)
     try {
-      const res = await api.uploadDocument(file, 'default')
-      setAttachedFile({ filename: res.filename || file.name, chunks: res.total_chunks ?? 0 })
-      setAgentStatus(`Indexed '${res.filename || file.name}' (${res.total_chunks ?? 0} chunks). Ask your question below.`)
-    } catch (err: any) {
-      setAgentStatus(`Upload failed: ${err?.message || 'Unknown error'}`)
+      let job = await api.uploadDocumentAsync(file, 'default')
+      setAgentStatus(`${job.stage} (${job.progress_pct}%)`)
+      for (let attempt = 0; attempt < 120; attempt++) {
+        if (job.status === 'completed' || job.status === 'failed') break
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        job = await api.getIngestionJob(job.id)
+        setAgentStatus(`${job.stage} (${job.progress_pct}%)`)
+      }
+      if (job.status === 'failed') {
+        throw new Error(job.error_message || 'Background ingestion failed')
+      }
+      let chunkCount = 1
+      if (job.document_id) {
+        const docDetail = await api.getKnowledgeDocument(job.document_id).catch(() => null)
+        if (docDetail) chunkCount = docDetail.total_chunks
+      }
+      setAttachedFile({ filename: job.filename || file.name, chunks: chunkCount })
+      setAgentStatus(`Indexed '${job.filename || file.name}' (${chunkCount} chunks). Ask your question below.`)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unknown error'
+      setAgentStatus(`Upload failed: ${msg}`)
     } finally {
       setUploadingAttachment(false)
     }
@@ -600,7 +616,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-black text-white flex flex-col font-sans selection:bg-neutral-800">
+    <div className="min-h-screen w-full bg-black text-white flex flex-col font-sans selection:bg-neutral-800">
       {/* Top Sovereign Navigation Header */}
       <header className="border-b border-neutral-800 bg-neutral-950 px-6 py-3.5 flex items-center justify-between">
         <div className="flex items-center gap-3">

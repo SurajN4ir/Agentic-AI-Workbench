@@ -151,6 +151,7 @@ class KnowledgeService:
         filename: str,
         user_id: uuid.UUID | None = None,
         collection_id: str = "default",
+        source_path: str | None = None,
     ) -> KnowledgeDocument:
         """Parses, deduplicates, chunks, embeds, and stores a document in the vector database."""
         # 1. Parse document sections and compute SHA-256
@@ -193,54 +194,63 @@ class KnowledgeService:
 
         # 5. Persist Document Record and preserve source file
         doc_id = uuid.uuid4()
-        saved_source_path: str | None = None
+        saved_source_path: str | None = source_path
+        copied_dest: Path | None = None
+        if saved_source_path is None:
+            try:
+                store_dir = Path("uploads/knowledge_store")
+                store_dir.mkdir(parents=True, exist_ok=True)
+                dest_path = store_dir / f"{doc_id}_{Path(filename).name}"
+                if file_path.exists():
+                    shutil.copy2(file_path, dest_path)
+                    saved_source_path = str(dest_path)
+                    copied_dest = dest_path
+            except Exception as copy_err:
+                logger.warning("Could not persist source file: %s", copy_err)
+
         try:
-            store_dir = Path("uploads/knowledge_store")
-            store_dir.mkdir(parents=True, exist_ok=True)
-            dest_path = store_dir / f"{doc_id}_{filename}"
-            if file_path.exists():
-                shutil.copy2(file_path, dest_path)
-                saved_source_path = str(dest_path)
-        except Exception as copy_err:
-            logger.warning("Could not persist source file: %s", copy_err)
-
-        doc = KnowledgeDocument(
-            id=doc_id,
-            collection_id=collection_id,
-            filename=filename,
-            file_type=ext,
-            file_size_bytes=file_size,
-            file_hash=file_hash,
-            total_chunks=len(draft_chunks),
-            status="indexed",
-            error_message=None,
-            source_path=saved_source_path,
-            user_id=user_id,
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-        )
-        db.add(doc)
-        await db.flush()
-
-        # 6. Persist Document Chunks with Vectors
-        dim = len(embeddings[0]) if embeddings else 384
-        for idx, draft in enumerate(draft_chunks):
-            vec = embeddings[idx] if idx < len(embeddings) else [0.0] * dim
-            chunk = DocumentChunk(
-                id=uuid.uuid4(),
-                document_id=doc.id,
-                chunk_index=draft.chunk_index,
-                content=draft.content,
-                section_type=draft.section_type,
-                page_number=draft.page_number,
-                metadata_json=draft.metadata,
-                embedding=vec,
+            doc = KnowledgeDocument(
+                id=doc_id,
+                collection_id=collection_id,
+                filename=filename,
+                file_type=ext,
+                file_size_bytes=file_size,
+                file_hash=file_hash,
+                total_chunks=len(draft_chunks),
+                status="indexed",
+                error_message=None,
+                source_path=saved_source_path,
+                user_id=user_id,
                 created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
             )
-            db.add(chunk)
+            db.add(doc)
+            await db.flush()
 
-        await db.commit()
-        await db.refresh(doc)
+            # 6. Persist Document Chunks with Vectors
+            dim = len(embeddings[0]) if embeddings else 384
+            for idx, draft in enumerate(draft_chunks):
+                vec = embeddings[idx] if idx < len(embeddings) else [0.0] * dim
+                chunk = DocumentChunk(
+                    id=uuid.uuid4(),
+                    document_id=doc.id,
+                    chunk_index=draft.chunk_index,
+                    content=draft.content,
+                    section_type=draft.section_type,
+                    page_number=draft.page_number,
+                    metadata_json=draft.metadata,
+                    embedding=vec,
+                    created_at=datetime.now(UTC),
+                )
+                db.add(chunk)
+
+            await db.commit()
+            await db.refresh(doc)
+        except Exception:
+            await db.rollback()
+            if copied_dest is not None and copied_dest.exists():
+                copied_dest.unlink(missing_ok=True)
+            raise
         if embeddings:
             await self._mirror_document_to_qdrant(db, doc)
         logger.info(

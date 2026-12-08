@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -43,6 +45,15 @@ ALLOWED_EXTENSIONS = {
     ".sql",
     ".yaml",
     ".yml",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".sh",
+    ".css",
+    ".html",
+    ".htm",
+    ".svg",
     ".png",
     ".jpg",
     ".jpeg",
@@ -63,6 +74,20 @@ class DocumentUploadResponse(BaseModel):
     file_hash: str
     total_chunks: int
     collection_id: str
+
+
+class IngestionJobOut(BaseModel):
+    id: uuid.UUID
+    user_id: uuid.UUID
+    document_id: uuid.UUID | None
+    filename: str
+    collection_id: str
+    status: str
+    progress_pct: int
+    stage: str
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
 
 
 class SearchRequest(BaseModel):
@@ -456,6 +481,194 @@ async def get_document(
         user_id=doc.user_id,
         created_at=doc.created_at,
         updated_at=doc.updated_at,
+    )
+
+
+@router.get("/documents/{doc_id}/file")
+async def download_document_source(
+    doc_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    service: KnowledgeService = Depends(get_knowledge_service),
+) -> FileResponse:
+    """Downloads or previews the preserved original file for an authorized document."""
+    doc = await service.get_document(db, doc_id)
+    if not doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Document '{doc_id}' not found.")
+    _ensure_doc_access(doc, current_user)
+    if not doc.source_path or not Path(doc.source_path).exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Original source file not found.")
+    return FileResponse(path=doc.source_path, filename=doc.filename)
+
+
+@router.post("/upload-async", response_model=IngestionJobOut, status_code=status.HTTP_202_ACCEPTED)
+async def upload_document_async(
+    file: UploadFile = File(...),
+    collection_id: str = Form("default"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> IngestionJobOut:
+    """Queues an asynchronous background multimodal ingestion job."""
+    from app.audit.service import emit_event
+    from app.knowledge.jobs import IngestionJob, persist_original_upload, schedule_ingestion_job
+
+    filename = file.filename or "uploaded_document"
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file type '{ext}'. Allowed extensions: {sorted(ALLOWED_EXTENSIONS)}",
+        )
+
+    settings = get_settings()
+    content = await file.read()
+    if len(content) > settings.max_upload_size_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File exceeds maximum allowed size of {settings.max_upload_size_bytes} bytes.",
+        )
+
+    job_id = uuid.uuid4()
+    stored = persist_original_upload(current_user.id, job_id, filename, content)
+    job = IngestionJob(
+        id=job_id,
+        user_id=current_user.id,
+        filename=filename,
+        collection_id=collection_id.strip() or "default",
+        status="queued",
+        progress_pct=5,
+        stage="Queued for multimodal ingestion",
+        stored_path=str(stored),
+    )
+    db.add(job)
+    await emit_event(
+        db=db,
+        event_type="knowledge.ingest.queued",
+        user_id=str(current_user.id),
+        resource_type="ingestion_job",
+        resource_id=str(job_id),
+        outcome="queued",
+        detail={"filename": filename, "collection_id": job.collection_id, "bytes": len(content)},
+        summary=f"Queued background ingestion for '{filename}'",
+    )
+    await db.commit()
+    await db.refresh(job)
+
+    schedule_ingestion_job(job.id)
+    return IngestionJobOut(
+        id=job.id,
+        user_id=job.user_id,
+        document_id=job.document_id,
+        filename=job.filename,
+        collection_id=job.collection_id,
+        status=job.status,
+        progress_pct=job.progress_pct,
+        stage=job.stage,
+        error_message=job.error_message,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
+
+
+@router.get("/jobs", response_model=list[IngestionJobOut])
+async def list_ingestion_jobs(
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[IngestionJobOut]:
+    """Lists background ingestion jobs scoped to the authenticated user (or all for admin)."""
+    from app.knowledge.jobs import IngestionJob
+
+    stmt = select(IngestionJob).order_by(desc(IngestionJob.created_at)).limit(limit)
+    if current_user.role != "admin":
+        stmt = stmt.where(IngestionJob.user_id == current_user.id)
+    rows = list((await db.execute(stmt)).scalars().all())
+    return [
+        IngestionJobOut(
+            id=j.id,
+            user_id=j.user_id,
+            document_id=j.document_id,
+            filename=j.filename,
+            collection_id=j.collection_id,
+            status=j.status,
+            progress_pct=j.progress_pct,
+            stage=j.stage,
+            error_message=j.error_message,
+            created_at=j.created_at,
+            updated_at=j.updated_at,
+        )
+        for j in rows
+    ]
+
+
+@router.get("/jobs/{job_id}", response_model=IngestionJobOut)
+async def get_ingestion_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> IngestionJobOut:
+    """Retrieves background ingestion job status with fail-closed ownership check."""
+    from app.knowledge.jobs import IngestionJob
+
+    job = (await db.execute(select(IngestionJob).where(IngestionJob.id == job_id))).scalars().first()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion job not found.")
+    if current_user.role != "admin" and job.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied.")
+    return IngestionJobOut(
+        id=job.id,
+        user_id=job.user_id,
+        document_id=job.document_id,
+        filename=job.filename,
+        collection_id=job.collection_id,
+        status=job.status,
+        progress_pct=job.progress_pct,
+        stage=job.stage,
+        error_message=job.error_message,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
+    )
+
+
+@router.post("/jobs/{job_id}/retry", response_model=IngestionJobOut)
+async def retry_ingestion_job(
+    job_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> IngestionJobOut:
+    """Retries a failed background ingestion job owned by the authenticated user."""
+    from app.knowledge.jobs import IngestionJob, schedule_ingestion_job
+
+    job = (await db.execute(select(IngestionJob).where(IngestionJob.id == job_id))).scalars().first()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Ingestion job not found.")
+    if current_user.role != "admin" and job.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Permission denied.")
+    if job.status != "failed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Job is '{job.status}', only failed jobs can be retried.")
+    if not Path(job.stored_path).exists():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Original uploaded file no longer exists.")
+
+    job.status = "queued"
+    job.progress_pct = 5
+    job.stage = "Re-queued for retry"
+    job.error_message = None
+    await db.commit()
+    await db.refresh(job)
+
+    schedule_ingestion_job(job.id)
+    return IngestionJobOut(
+        id=job.id,
+        user_id=job.user_id,
+        document_id=job.document_id,
+        filename=job.filename,
+        collection_id=job.collection_id,
+        status=job.status,
+        progress_pct=job.progress_pct,
+        stage=job.stage,
+        error_message=job.error_message,
+        created_at=job.created_at,
+        updated_at=job.updated_at,
     )
 
 

@@ -275,6 +275,27 @@ class CitationValidator:
 
         for res in tool_results:
             tool_name = res.get("tool_name") or res.get("tool")
+            if tool_name == "ocr_extract" and res.get("status") == "success":
+                data = res.get("data")
+                if isinstance(data, dict):
+                    src_raw = str(data.get("source_filename") or data.get("file_path") or "").strip()
+                    src = src_raw.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+                    content = str(data.get("text") or res.get("output") or "").strip()
+                    page = data.get("page_number")
+                    page_int = int(page) if page is not None and str(page).isdigit() else None
+                    if src and content:
+                        chunk_quantities = self.extract_quantities(content)
+                        chunks.append(
+                            EvidenceChunk(
+                                source=src,
+                                page=page_int,
+                                content=content,
+                                numbers=self.extract_numbers(content),
+                                quantities=chunk_quantities,
+                                section="ocr_extract",
+                            )
+                        )
+                continue
             if tool_name != "rag_search":
                 continue
             data = res.get("data")

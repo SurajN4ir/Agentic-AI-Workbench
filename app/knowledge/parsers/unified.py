@@ -13,6 +13,7 @@ from pathlib import Path
 from app.knowledge.parsers.base import BaseDocumentParser, DocumentSection
 from app.knowledge.parsers.docx_parser import DocxParser
 from app.knowledge.parsers.image_parser import ImageParser
+from app.knowledge.parsers.markup_parser import MarkupParser
 from app.knowledge.parsers.pdf_parser import PDFParser
 from app.knowledge.parsers.spreadsheet_parser import SpreadsheetParser
 from app.knowledge.parsers.text_parser import TextParser
@@ -37,6 +38,7 @@ class UnifiedDocumentParser:
         self.docx_parser = DocxParser()
         self.spreadsheet_parser = SpreadsheetParser()
         self.image_parser = ImageParser()
+        self.markup_parser = MarkupParser()
         self.text_parser = TextParser()
         self.docling_parser: BaseDocumentParser | None = None
 
@@ -70,6 +72,8 @@ class UnifiedDocumentParser:
             parser = self.spreadsheet_parser
         elif ext in {".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".webp"}:
             parser = self.image_parser
+        elif ext in {".html", ".htm", ".svg"}:
+            parser = self.markup_parser
         else:
             parser = self.text_parser
 

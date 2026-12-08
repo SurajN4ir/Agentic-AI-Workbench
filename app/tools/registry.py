@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -538,7 +539,11 @@ class ToolRegistry:
             session_id=session_id,
         )
 
-    def _execute_ocr(self, input_data: dict[str, Any], session_id: str) -> ToolResult:
+    def _execute_ocr(
+        self,
+        input_data: dict[str, Any],
+        session_id: str,
+    ) -> ToolResult:
         """Executes OCR extraction on an image or PDF file within the session workspace."""
         from pathlib import Path
 
@@ -567,10 +572,14 @@ class ToolRegistry:
                 if alt_path.exists():
                     resolved_path = alt_path
                 else:
-                    return ToolResult(
-                        status=ToolStatus.ERROR,
-                        error=f"File not found within workspace: {file_path_str}",
-                    )
+                    knowledge_path_str = input_data.get("_resolved_knowledge_path")
+                    if isinstance(knowledge_path_str, str) and Path(knowledge_path_str).exists():
+                        resolved_path = Path(knowledge_path_str)
+                    else:
+                        return ToolResult(
+                            status=ToolStatus.ERROR,
+                            error=f"File not found within workspace: {file_path_str}",
+                        )
 
             suffix = resolved_path.suffix.lower()
             pil_image: Image.Image
@@ -643,6 +652,7 @@ class ToolRegistry:
                     "confidence": ocr_res.confidence,
                     "engine": ocr_res.engine,
                     "file_path": str(resolved_path),
+                    "source_filename": Path(file_path_str).name,
                     "page_number": page_number,
                 },
             )
@@ -687,11 +697,28 @@ class ToolRegistry:
 
         result: ToolResult
         try:
-            handler_input = (
-                {**input_data, "_owner_user_id": None if user.role == "admin" else user.id}
-                if name == "rag_search"
-                else input_data
-            )
+            if name == "rag_search":
+                handler_input = {**input_data, "_owner_user_id": None if user.role == "admin" else user.id}
+            elif name == "ocr_extract":
+                handler_input = dict(input_data)
+                file_path_str = str(input_data.get("file_path", "")).strip()
+                if file_path_str and db is not None:
+                    from sqlalchemy import desc, select
+
+                    from app.knowledge.models import KnowledgeDocument
+
+                    stmt = (
+                        select(KnowledgeDocument)
+                        .where(KnowledgeDocument.filename == Path(file_path_str).name)
+                        .order_by(desc(KnowledgeDocument.created_at))
+                    )
+                    if user.role != "admin":
+                        stmt = stmt.where(KnowledgeDocument.user_id == user.id)
+                    doc = (await db.execute(stmt)).scalars().first()
+                    if doc and doc.source_path:
+                        handler_input["_resolved_knowledge_path"] = doc.source_path
+            else:
+                handler_input = input_data
             if inspect.iscoroutinefunction(tool.handler):
                 raw_res = await tool.handler(handler_input, session_id, db=db)
             else:

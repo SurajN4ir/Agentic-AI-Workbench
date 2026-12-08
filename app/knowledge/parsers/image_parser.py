@@ -13,6 +13,7 @@ from PIL import Image
 
 from app.knowledge.ocr.base import OCRProcessingError
 from app.knowledge.ocr.pipeline import get_ocr_pipeline
+from app.knowledge.ocr.vision_engine import VisionModelOCREngine
 from app.knowledge.parsers.base import BaseDocumentParser, DocumentSection
 
 logger = logging.getLogger("sovereign.knowledge.image_parser")
@@ -69,8 +70,33 @@ class ImageParser(BaseDocumentParser):
                                 metadata=meta,
                             )
                         )
-                else:
-                    # If image has no detectable text, record structural image metadata section
+
+                # Run local VLM visual understanding (objects, labels, relationships) when available
+                vision_text = ""
+                try:
+                    vision_engine = VisionModelOCREngine()
+                    if vision_engine.is_available():
+                        vres = vision_engine.describe_image(img)
+                        if vres.error is None and vres.text.strip():
+                            vision_text = vres.text.strip()
+                            meta["vision_model"] = vision_engine.model_tag
+                        elif vres.error is not None:
+                            meta["vision_error"] = vres.error.code
+                except Exception as vis_err:
+                    logger.warning("Visual understanding skipped on %s: %s", file_path.name, vis_err)
+
+                if vision_text:
+                    sections.append(
+                        DocumentSection(
+                            text=f"Visual Analysis ({file_path.name}):\n{vision_text}",
+                            section_type="image_vision",
+                            page_number=1,
+                            metadata={**meta, "visual_understanding": True},
+                        )
+                    )
+
+                if not ocr_text and not vision_text:
+                    # If image has no detectable text or visual description, record structural metadata
                     meta_summary = (
                         f"Visual Asset: {file_path.name} | Dimensions: {width}x{height} | "
                         f"Format: {img_format} | Color Mode: {mode}"

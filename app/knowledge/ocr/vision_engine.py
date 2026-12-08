@@ -152,6 +152,46 @@ class VisionModelOCREngine(BaseOCREngine):
 
     def extract_text(self, image: Image.Image | Path) -> OCRResult:
         """Sends image to local vision model for optical text and numeric transcription."""
+        return self._run_vision_prompt(
+            image=image,
+            system_prompt="You are an OCR engine. Output only the verbatim text found in the image. Do not explain, describe, or converse.",
+            user_prompt="Extract and transcribe all text from this image verbatim. Output ONLY the extracted text with no other words, no greetings, no descriptions.",
+            engine_name=f"ollama_vision:{self.model_tag}",
+            num_predict=1024,
+            confidence=0.90,
+        )
+
+    def describe_image(self, image: Image.Image | Path) -> OCRResult:
+        """Extracts visual understanding (objects, labels, relationships, anomalies) from an image."""
+        return self._run_vision_prompt(
+            image=image,
+            system_prompt=(
+                "You are an industrial visual analysis assistant. Describe only what is directly visible in the image. "
+                "Do not invent unseen readings, part numbers, or specifications."
+            ),
+            user_prompt=(
+                "Analyze this image concisely. List: "
+                "1) Visible objects/components and equipment, "
+                "2) Readable labels, gauges, or markings, "
+                "3) Spatial/functional relationships between visible elements, and "
+                "4) Any visible anomalies or condition notes."
+            ),
+            engine_name=f"ollama_vision_describe:{self.model_tag}",
+            num_predict=512,
+            confidence=0.88,
+        )
+
+    def _run_vision_prompt(
+        self,
+        image: Image.Image | Path,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        engine_name: str,
+        num_predict: int,
+        confidence: float,
+    ) -> OCRResult:
+        """Executes a local Ollama vision prompt with validation and CUDA/OOM fallback."""
         if not self.is_available():
             return self.unavailable_result()
 
@@ -177,14 +217,14 @@ class VisionModelOCREngine(BaseOCREngine):
 
             payload: dict[str, Any] = {
                 "model": self.model_tag,
-                "system": "You are an OCR engine. Output only the verbatim text found in the image. Do not explain, describe, or converse.",
-                "prompt": "Extract and transcribe all text from this image verbatim. Output ONLY the extracted text with no other words, no greetings, no descriptions.",
+                "system": system_prompt,
+                "prompt": user_prompt,
                 "images": [b64_image],
                 "stream": False,
                 "think": False,
                 "options": {
                     "temperature": 0.0,
-                    "num_predict": 1024,
+                    "num_predict": num_predict,
                 },
             }
 
@@ -269,8 +309,8 @@ class VisionModelOCREngine(BaseOCREngine):
 
             return OCRResult(
                 text=extracted,
-                confidence=0.90,
-                engine=f"ollama_vision:{self.model_tag}",
+                confidence=confidence,
+                engine=engine_name,
             )
 
         except (OSError, ValueError, Image.DecompressionBombError) as exc:

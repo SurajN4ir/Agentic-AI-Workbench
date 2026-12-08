@@ -13,7 +13,7 @@ from app.models.registry import get_model_for_role
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
 OCR_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".webp"}
 SPREADSHEET_EXTENSIONS = {".csv", ".xlsx", ".xls"}
-DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md", ".rtf"}
+DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".doc", ".txt", ".md", ".rtf", ".html", ".htm", ".svg"}
 CODE_EXTENSIONS = {
     ".py",
     ".js",
@@ -89,6 +89,8 @@ class RouteDecision(BaseModel):
     fallback_model: str | None = None
     is_supported: bool = True
     refusal_reason: str | None = None
+    intents: list[str] = Field(default_factory=list)
+    execution_plan: list[str] = Field(default_factory=list)
 
     @property
     def model_tag(self) -> str:
