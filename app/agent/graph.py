@@ -105,7 +105,19 @@ class AgentGraphBuilder:
                 )
             workspace_context = "\n\n" + "\n".join(context_lines)
 
-        full_system_prompt = sys_prompt + workspace_context
+        plan_context = ""
+        if route_decision.execution_plan:
+            steps_txt = "\n".join(f"{idx}. {step}" for idx, step in enumerate(route_decision.execution_plan, start=1))
+            plan_context = (
+                "\n\n[ADAPTIVE EXECUTION PLAN]\n"
+                f"Detected Intents: {', '.join(route_decision.intents)}\n"
+                f"Target Tools: {', '.join(route_decision.target_tools)}\n"
+                f"Ordered Steps:\n{steps_txt}\n"
+                "Execute the necessary tools in order, pass intermediate outputs between steps, "
+                "cite every factual sentence using [Source: filename.ext], and answer every part of the user's request."
+            )
+
+        full_system_prompt = sys_prompt + workspace_context + plan_context
 
         # Read base64 image data if multimodal vision is required
         image_b64_list: list[str] = []
@@ -148,6 +160,8 @@ class AgentGraphBuilder:
 
         return {
             "route_decision": route_decision.model_dump(),
+            "intents": route_decision.intents,
+            "execution_plan": route_decision.execution_plan,
             "model_tag": model_tag,
             "messages": messages,
             "status": "reasoning",
@@ -712,6 +726,40 @@ class AgentGraphBuilder:
                 final_resp = "\n".join(summary_lines)
             else:
                 final_resp = "Task processed successfully."
+
+        # Bounded 1-shot evidence grounding self-correction when tools returned evidence
+        has_evidence_tools = any(
+            (tr.get("tool_name") or tr.get("tool")) in {"rag_search", "ocr_extract"}
+            and tr.get("status") == "success"
+            for tr in tool_results
+        )
+        if has_evidence_tools and final_resp and final_resp.strip():
+            from app.agent.citation_validator import CitationValidator
+
+            validator = CitationValidator()
+            val_res = validator.validate(final_resp, tool_results)
+            if not val_res.is_valid and val_res.audit_flags:
+                model_tag = state.get("model_tag", "llama3.2:latest")
+                messages = list(state.get("messages", []))
+                correction_prompt = (
+                    "EVIDENCE GROUNDING CORRECTION: Your previous draft failed deterministic citation checks "
+                    f"({'; '.join(val_res.audit_flags[:3])}). "
+                    "Rewrite your answer cleanly using ONLY facts present in the tool outputs above. "
+                    "Include ALL requested values (such as IDs, temperatures/measurements, and calculated results) "
+                    "and end EVERY factual sentence with `[Source: exact_filename]`."
+                )
+                try:
+                    retry_resp = await self.provider.chat(
+                        model=model_tag,
+                        messages=messages + [
+                            {"role": "assistant", "content": final_resp},
+                            {"role": "user", "content": correction_prompt},
+                        ],
+                    )
+                    if retry_resp.message.content and retry_resp.message.content.strip():
+                        final_resp = retry_resp.message.content.strip()
+                except Exception as exc:
+                    logger.warning("Bounded citation self-correction skipped: %s", exc)
 
         return {
             "final_response": final_resp,

@@ -50,6 +50,9 @@ class Settings(BaseSettings):
 
     # ─── Ollama ──────────────────────────────────────────────────
     ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_inference_timeout_seconds: float = 120.0
+    ollama_vram_budget_mb: int = 7500
+    ollama_single_heavy_model: bool = True
 
     # ─── Optional local-first integrations ───────────────────────
     document_parser_backend: Literal["native", "docling"] = "native"

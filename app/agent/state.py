@@ -25,6 +25,8 @@ class WorkbenchState(TypedDict, total=False):
     history: list[dict[str, str]]
     file_metadata: list[dict[str, Any]]
     route_decision: dict[str, Any] | None
+    intents: list[str]
+    execution_plan: list[str]
     model_tag: str
     messages: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]

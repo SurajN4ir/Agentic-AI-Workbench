@@ -631,6 +631,11 @@ class CitationValidator:
                     if has_raw_value_different_unit:
                         unit_mismatches.append(cq.raw_text)
                     else:
+                        # Allow bare-number match only when source had no Quantity in that unit (e.g. '105 C' or math_eval)
+                        cq_nums = self.extract_numbers(cq.raw_text)
+                        has_same_unit_gt = any(gq.unit == cq.unit for gq in gt_quantities)
+                        if not has_same_unit_gt and not cq.raw_text.lstrip().startswith("-") and cq_nums and cq_nums.issubset(gt_numbers):
+                            continue
                         unsupported_qty_texts.append(cq.raw_text)
 
                 unsupported_nums = sent_unitless_numbers.difference(gt_numbers)
@@ -730,7 +735,8 @@ class CitationValidator:
                 evidence_tokens = self._claim_tokens(combined_evidence_text)
                 overlap = claim_tokens & evidence_tokens
                 target_overlap = claim_tokens & target_evidence_tokens
-                if not claim_tokens or not target_overlap or not overlap or len(overlap) / len(claim_tokens) < 0.5:
+                min_ratio = 0.35 if (sent_numbers and len(overlap) >= 2) else 0.5
+                if not claim_tokens or not target_overlap or not overlap or len(overlap) / len(claim_tokens) < min_ratio:
                     status = CitationSupportStatus.UNVERIFIABLE_SEMANTIC
                     reason = "The cited chunk has insufficient informative-word overlap with the claim; semantic entailment is not established."
                     ungrounded.append(f"{src_file}(claim_not_lexically_linked)")
@@ -782,7 +788,8 @@ class CitationValidator:
 
         has_chunks = bool(chunks)
         rag_was_called = any(
-            (result.get("tool_name") or result.get("tool")) == "rag_search"
+            (result.get("tool_name") or result.get("tool")) in {"rag_search", "ocr_extract"}
+            and result.get("status", "success") == "success"
             for result in tool_results
         )
         response_lower = response_text.casefold()

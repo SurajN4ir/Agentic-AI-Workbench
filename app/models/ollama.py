@@ -17,6 +17,7 @@ import httpx
 
 from app.config import get_settings
 from app.models.base import BaseModelProvider
+from app.models.lifecycle import get_model_lifecycle_manager
 from app.models.schemas import ChatMessage, ChatResponse, EmbeddingResponse, GenerateOptions, ModelResponse
 
 logger = logging.getLogger("sovereign.models.ollama")
@@ -31,12 +32,13 @@ class OllamaProvider(BaseModelProvider):
     def __init__(
         self,
         base_url: str | None = None,
-        timeout: float = 120.0,
+        timeout: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        raw_url = base_url or get_settings().ollama_base_url
+        settings = get_settings()
+        raw_url = base_url or settings.ollama_base_url
         self.base_url = raw_url.rstrip("/")
-        self.timeout = timeout
+        self.timeout = timeout if timeout is not None else settings.ollama_inference_timeout_seconds
         self._transport = transport
         self._validate_local_target(self.base_url)
 
@@ -84,10 +86,12 @@ class OllamaProvider(BaseModelProvider):
         if opts.extra_params:
             payload["options"].update(opts.extra_params)
 
-        async with self._get_client() as client:
-            resp = await client.post("/api/generate", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        lifecycle = get_model_lifecycle_manager()
+        async with lifecycle.use_model(model, base_url=self.base_url, transport=self._transport):
+            async with self._get_client() as client:
+                resp = await client.post("/api/generate", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
 
         raw_response = data.get("response", "")
         thinking: str | None = None
@@ -176,10 +180,12 @@ class OllamaProvider(BaseModelProvider):
         if opts.extra_params:
             payload["options"].update(opts.extra_params)
 
-        async with self._get_client() as client:
-            resp = await client.post("/api/chat", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        lifecycle = get_model_lifecycle_manager()
+        async with lifecycle.use_model(model, base_url=self.base_url, transport=self._transport):
+            async with self._get_client() as client:
+                resp = await client.post("/api/chat", json=payload)
+                resp.raise_for_status()
+                data = resp.json()
 
         msg_data = data.get("message", {})
         raw_content = msg_data.get("content", "")
@@ -242,17 +248,19 @@ class OllamaProvider(BaseModelProvider):
         if opts.stop:
             payload["options"]["stop"] = opts.stop
 
-        async with self._get_client() as client:
-            async with client.stream("POST", "/api/chat", json=payload) as resp:
-                resp.raise_for_status()
-                async for line in resp.aiter_lines():
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                        yield chunk
-                    except json.JSONDecodeError:
-                        continue
+        lifecycle = get_model_lifecycle_manager()
+        async with lifecycle.use_model(model, base_url=self.base_url, transport=self._transport):
+            async with self._get_client() as client:
+                async with client.stream("POST", "/api/chat", json=payload) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if not line:
+                            continue
+                        try:
+                            chunk = json.loads(line)
+                            yield chunk
+                        except json.JSONDecodeError:
+                            continue
 
     async def embed(
 

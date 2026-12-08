@@ -16,8 +16,9 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, Request, Response, status
+from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +33,7 @@ from app.audit.router import router as audit_router
 from app.benchmarks.router import router as benchmarks_router
 from app.config import get_settings
 from app.database import check_database_health, engine, init_db
+from app.identity.dependencies import get_current_user
 from app.identity.router import router as auth_router
 from app.integrations.router import router as integrations_router
 from app.knowledge.router import router as knowledge_router
@@ -188,6 +190,36 @@ def create_app() -> FastAPI:
             status_data,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
+
+    @app.get("/api/v1/models/lifecycle", tags=["Models"])
+    async def model_lifecycle_status(
+        _user: Any = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Returns GPU VRAM telemetry, loaded Ollama models (/api/ps), and active inference counts."""
+        from app.models.lifecycle import get_model_lifecycle_manager
+
+        mgr = get_model_lifecycle_manager()
+        gpu = await mgr.get_gpu_memory()
+        loaded = await mgr.list_loaded_models(get_settings().ollama_base_url)
+        return {
+            "gpu": {
+                "total_mb": gpu.total_mb,
+                "used_mb": gpu.used_mb,
+                "free_mb": gpu.free_mb,
+                "source": gpu.source,
+            },
+            "loaded_models": [
+                {
+                    "name": m.name,
+                    "size_bytes": m.size_bytes,
+                    "size_vram_bytes": m.size_vram_bytes,
+                    "expires_at": m.expires_at,
+                }
+                for m in loaded
+            ],
+            "active_inference": mgr.active_models(),
+            "single_heavy_model": mgr.single_heavy_model,
+        }
 
     # ─── Mount Frontend Static Build (SPA) ───────────────────────────
     frontend_dist = Path("frontend/dist")
