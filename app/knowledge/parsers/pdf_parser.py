@@ -45,7 +45,7 @@ class PDFParser(BaseDocumentParser):
 
             # If page has substantial text, extract digital blocks
             if len(raw_text) >= 20:
-                blocks = [b.strip() for b in re.split(r"\n\s*\n|\n", raw_text) if b.strip()]
+                blocks = [b.strip() for b in re.split(r"\n\s*\n", raw_text) if b.strip()]
                 for b in blocks:
                     sec_type = "paragraph"
                     is_bullet_or_kv = b.startswith(("-", "*", "•")) or (
