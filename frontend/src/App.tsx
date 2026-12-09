@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { api } from './api/client'
 import type { HealthStatus, User } from './types/auth'
 import type { ArtifactInfo, CitationDetail, RouteDecision, ToolResultItem } from './types/workbench'
@@ -33,16 +33,16 @@ import {
   GitBranch,
   Wrench,
 } from 'lucide-react'
-import { BenchmarkDashboard } from './components/BenchmarkDashboard'
-import { KnowledgeHub } from './components/KnowledgeHub'
+const BenchmarkDashboard = lazy(() => import('./components/BenchmarkDashboard').then((m) => ({ default: m.BenchmarkDashboard })))
+const KnowledgeHub = lazy(() => import('./components/KnowledgeHub').then((m) => ({ default: m.KnowledgeHub })))
+const IntegrationConsole = lazy(() => import('./components/IntegrationConsole').then((m) => ({ default: m.IntegrationConsole })))
+const TelemetryAnalyzer = lazy(() => import('./components/TelemetryAnalyzer').then((m) => ({ default: m.TelemetryAnalyzer })))
+const VisionStudio = lazy(() => import('./components/VisionStudio').then((m) => ({ default: m.VisionStudio })))
+const ModelManager = lazy(() => import('./components/ModelManager').then((m) => ({ default: m.ModelManager })))
+const ObservabilityConsole = lazy(() => import('./components/ObservabilityConsole').then((m) => ({ default: m.ObservabilityConsole })))
+const ApprovalsConsole = lazy(() => import('./components/ApprovalsConsole').then((m) => ({ default: m.ApprovalsConsole })))
 import { CitationInspectorDrawer } from './components/CitationInspectorDrawer'
-import { IntegrationConsole } from './components/IntegrationConsole'
 import { OperationsOverview } from './components/OperationsOverview'
-import { TelemetryAnalyzer } from './components/TelemetryAnalyzer'
-import { ApprovalsConsole } from './components/ApprovalsConsole'
-import { ModelManager } from './components/ModelManager'
-import { VisionStudio } from './components/VisionStudio'
-import { ObservabilityConsole } from './components/ObservabilityConsole'
 import { AssetRegistry, type IndustrialAssetItem } from './components/AssetRegistry'
 import { IncidentInvestigation } from './components/IncidentInvestigation'
 import { PipelineInspector } from './components/PipelineInspector'
@@ -977,6 +977,7 @@ export const App: React.FC = () => {
               </div>
             </div>
 
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center p-8 text-sm text-neutral-400" role="status">Loading module…</div>}>
             {activeTab === 'overview' && (
               <OperationsOverview
                 health={health}
@@ -1454,6 +1455,7 @@ export const App: React.FC = () => {
             {activeTab === 'approvals' && <ApprovalsConsole currentUser={currentUser} />}
             {activeTab === 'benchmarks' && <BenchmarkDashboard currentUser={currentUser} />}
             {activeTab === 'integrations' && currentUser.role === 'admin' && <IntegrationConsole />}
+            </Suspense>
           </main>
         </div>
 
