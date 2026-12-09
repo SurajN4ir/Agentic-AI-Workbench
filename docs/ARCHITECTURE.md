@@ -151,3 +151,37 @@ The platform is explicitly tuned for developer workstations and edge industrial 
   - Sandbox container (when active): ~0.5 GB
   - Available system headroom: >11.0 GB
 - **Inference Mode:** Supports standard CPU inference out-of-the-box; supports AMD ROCm/HIP acceleration via container device mapping (`/dev/kfd`, `/dev/dri`).
+
+
+## 5. ADAMN additions (2026-12-09, branch feat/adamn-master-build)
+
+- **Dashboard aggregate** pp/dashboard/router.py — GET /api/v1/dashboard/summary:
+  owner-scoped DB counts (documents/chunks/collections/assets/sessions/
+  investigations/pending approvals), Ollama /api/tags+/api/ps, GPU via
+  lifecycle probe (nvidia-smi), CPU/RAM via psutil, Docker daemon probe.
+  Every value carries its source; no fabricated metrics.
+- **Analytics** pp/analytics/ — pandas profiling endpoint
+  POST /api/v1/analytics/profile (CSV/XLSX): missing%, descriptive stats,
+  IQR + |z|>3 anomaly counts, least-squares trend per numeric column,
+  Pearson correlations. Deterministic; no LLM.
+- **Assets/telemetry** pp/assets/models.py:AssetTelemetry — timestamped
+  readings (manual|synthetic_demo), POST/GET .../telemetry,
+  GET .../risk (documented rule thresholds + trends + human-review
+  recommendations; explicitly not a trained ML model), POST /seed-demo
+  idempotent synthetic fleet. Asset CRUD is owner-scoped (admin sees all).
+- **Investigations** pp/investigations/ — persisted investigation records
+  (symptom, evidence, verbatim agent analysis, citation status, reviewer
+  status), GET .../export.md report export.
+- **Vision history** pp/knowledge/models.py:VisionInspection — every
+  /vision-inspect run persisted; GET /vision-inspections owner-scoped.
+- **Model operations** pp/models/router.py — GET /models/status,
+  admin POST /models/load|unload (unload refuses while inference active).
+- **Admin users** pp/identity/admin_router.py — GET/POST /auth/users,
+  PATCH /auth/users/{id}/active; self-deactivation blocked; audited.
+- **Frontend** — Governance & Access tab (sovereignty posture + users),
+  TOTP verification step in login flow, live dashboard telemetry,
+  backend analytics panel, asset seed/risk, investigation persistence +
+  export, vision history, model VRAM/unload.
+
+Schema note: new tables are auto-created by init_db() on SQLite;
+PostgreSQL production requires an Alembic migration (backlog).

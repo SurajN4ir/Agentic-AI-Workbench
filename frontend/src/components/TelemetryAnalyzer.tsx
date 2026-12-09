@@ -68,11 +68,28 @@ export const TelemetryAnalyzer: React.FC<TelemetryAnalyzerProps> = ({ onSendToAI
   const [table, setTable] = useState<ParsedTable | null>(null)
   const [uploadStatus, setUploadStatus] = useState<string | null>(null)
   const [thresholdPct, setThresholdPct] = useState<number>(90)
+  const [profile, setProfile] = useState<any | null>(null)
+  const [profileError, setProfileError] = useState<string | null>(null)
 
   const handleFilePick = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    setProfile(null); setProfileError(null)
+
+    // Server-side deterministic profiling (CSV + XLSX) via pandas backend.
+    try {
+      const prof = await api.profileDataset(file)
+      setProfile(prof)
+    } catch (e) {
+      setProfileError(e instanceof Error ? e.message : 'Backend profiling failed')
+    }
+
+    if (file.name.toLowerCase().endsWith('.xlsx') || file.name.toLowerCase().endsWith('.xls')) {
+      setTable({ filename: file.name, headers: [], rows: [] })
+      setUploadStatus(`Profiled '${file.name}' server-side (see Backend Profiling below). Local chart preview supports CSV.`)
+      return
+    }
 
     const text = await file.text()
     const parsed = parseCsvText(text, file.name)
@@ -151,7 +168,7 @@ export const TelemetryAnalyzer: React.FC<TelemetryAnalyzerProps> = ({ onSendToAI
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,.txt"
+              accept=".csv,.txt,.xlsx,.xls"
               onChange={(e) => void handleFilePick(e)}
               className="hidden"
             />
@@ -179,6 +196,43 @@ export const TelemetryAnalyzer: React.FC<TelemetryAnalyzerProps> = ({ onSendToAI
           <div className="rounded-xl border border-cyan-800/60 bg-cyan-950/30 px-4 py-2.5 text-xs text-cyan-200">
             {uploadStatus}
           </div>
+        )}
+
+        {profileError && (
+          <div className="rounded-xl border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-300">Backend profiling failed: {profileError}</div>
+        )}
+
+        {profile && (
+          <section className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-3">
+            <div>
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2"><BarChart3 className="h-4 w-4 text-emerald-400" /> Backend Profiling — {profile.filename} ({profile.rows} rows × {profile.columns_count} cols, {profile.duplicate_rows} duplicate rows)</h3>
+              <p className="mt-0.5 text-[11px] text-neutral-500">{profile.method}</p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left font-mono text-[11px]">
+                <thead><tr className="border-b border-white/10 text-neutral-400">
+                  {['Column','Type','Missing','Mean','Median','Std','Trend','IQR outliers','|z|>3'].map((h) => <th key={h} className="px-2 py-1.5">{h}</th>)}
+                </tr></thead>
+                <tbody>
+                  {profile.columns.map((c: any) => (
+                    <tr key={c.name} className="border-b border-white/5 text-neutral-300">
+                      <td className="px-2 py-1.5 text-white">{c.name}</td><td className="px-2 py-1.5">{c.dtype}</td>
+                      <td className="px-2 py-1.5">{c.missing_count} ({c.missing_pct}%)</td>
+                      <td className="px-2 py-1.5">{c.is_numeric ? c.mean.toFixed(2) : '—'}</td>
+                      <td className="px-2 py-1.5">{c.is_numeric ? c.median.toFixed(2) : '—'}</td>
+                      <td className="px-2 py-1.5">{c.is_numeric ? c.std.toFixed(2) : '—'}</td>
+                      <td className="px-2 py-1.5">{c.is_numeric ? `${c.trend_direction} (${c.trend_slope_per_row?.toFixed(4)}/row)` : '—'}</td>
+                      <td className="px-2 py-1.5">{c.is_numeric ? c.iqr_outliers : '—'}</td>
+                      <td className="px-2 py-1.5">{c.is_numeric ? c.zscore_anomalies_gt3 : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {profile.top_correlations?.length > 0 && (
+              <p className="text-[11px] text-neutral-400">Top correlations: {profile.top_correlations.slice(0, 3).map((c: any) => `${c.a}↔${c.b} r=${c.pearson_r}`).join(' · ')}</p>
+            )}
+          </section>
         )}
 
         {!table ? (

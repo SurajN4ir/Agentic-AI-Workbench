@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import { AlertTriangle, CheckCircle2, Eye, FileText, Sparkles, Upload } from 'lucide-react'
 
@@ -29,6 +29,10 @@ export const VisionStudio: React.FC<VisionStudioProps> = ({ onSendToWorkbench })
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<VisionInspectResult | null>(null)
+  const [history, setHistory] = useState<any[]>([])
+
+  const loadHistory = async () => { try { setHistory(await api.listVisionInspections()) } catch { /* best effort */ } }
+  useEffect(() => { void loadHistory() }, [])
 
   const handleFileChange = (file: File | null) => {
     setSelectedFile(file)
@@ -55,6 +59,7 @@ export const VisionStudio: React.FC<VisionStudioProps> = ({ onSendToWorkbench })
       const data = await res.json()
       if (!res.ok) throw new Error(data.detail || `Inspection failed (${res.status})`)
       setResult(data)
+      void loadHistory()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Vision inspection failed')
     } finally {
@@ -199,6 +204,15 @@ export const VisionStudio: React.FC<VisionStudioProps> = ({ onSendToWorkbench })
             )}
           </div>
         </div>
+        <section className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Inspection History ({history.length}) — persisted, owner-scoped</h3>
+          {history.length === 0 ? <p className="text-xs text-neutral-500">No inspections recorded yet.</p> : history.slice(0, 8).map((h) => (
+            <div key={h.inspection_id} className="rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-[11px] text-neutral-300">
+              <span className="font-mono text-purple-300">{h.filename}</span> · {h.vision_model} · {h.vision_status} · {new Date(h.created_at).toLocaleString()}
+              <p className="mt-1 line-clamp-2 text-neutral-400">{h.vision_analysis || '(no vision analysis)'}</p>
+            </div>
+          ))}
+        </section>
       </div>
     </div>
   )

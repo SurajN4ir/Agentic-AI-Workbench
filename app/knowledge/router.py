@@ -950,6 +950,7 @@ async def vision_inspect_image(
     file: UploadFile = File(...),
     prompt: str = Form("Inspect this industrial equipment image for gauge readings, serial tags, physical wear, or safety anomalies."),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Runs local OCR extraction + local Ollama vision inspection on an uploaded image."""
     import asyncio
@@ -1018,7 +1019,7 @@ async def vision_inspect_image(
         vision_status = f"unavailable: {exc}"
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-    return {
+    result = {
         "filename": filename,
         "width": width,
         "height": height,
@@ -1030,3 +1031,42 @@ async def vision_inspect_image(
         "vision_analysis": vision_analysis,
         "latency_ms": latency_ms,
     }
+    # Persist to inspection history (owner-scoped). Failure to persist must not hide the result.
+    try:
+        from app.knowledge.models import VisionInspection
+
+        row = VisionInspection(
+            user_id=current_user.id, filename=filename, width=width, height=height,
+            prompt=prompt, ocr_text=ocr_res.text or "", ocr_engine=ocr_res.engine or "",
+            vision_model=vision_model, vision_status=vision_status,
+            vision_analysis=vision_analysis, latency_ms=float(latency_ms))
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+        result["inspection_id"] = str(row.id)
+    except Exception:
+        result["inspection_id"] = None
+    return result
+
+
+@router.get("/vision-inspections", summary="List persisted vision inspection history (owner-scoped)")
+async def list_vision_inspections(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    from sqlalchemy import desc
+    from sqlalchemy import select as _select
+
+    from app.knowledge.models import VisionInspection
+
+    stmt = _select(VisionInspection).order_by(desc(VisionInspection.created_at)).limit(50)
+    if current_user.role != "admin":
+        stmt = stmt.where(VisionInspection.user_id == current_user.id)
+    rows = (await db.execute(stmt)).scalars().all()
+    return [{
+        "inspection_id": str(r.id), "filename": r.filename, "width": r.width, "height": r.height,
+        "ocr_engine": r.ocr_engine, "vision_model": r.vision_model, "vision_status": r.vision_status,
+        "vision_analysis": r.vision_analysis, "ocr_text": r.ocr_text,
+        "latency_ms": r.latency_ms, "verified_by_human": r.verified_by_human,
+        "created_at": r.created_at.isoformat(),
+    } for r in rows]

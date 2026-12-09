@@ -39,6 +39,7 @@ interface OperationsOverviewProps {
       | 'approvals'
       | 'benchmarks'
       | 'observability'
+      | 'governance'
       | 'integrations'
   ) => void
   onLaunchPrompt: (prompt: string) => void
@@ -61,6 +62,11 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
     Array<{ id: string; event_type: string; resource_type: string | null; outcome: string; summary: string | null; created_at: string }>
   >([])
   const [loadingStats, setLoadingStats] = useState(true)
+  const [summary, setSummary] = useState<any>(null)
+
+  useEffect(() => {
+    api.dashboardSummary().then(setSummary).catch(() => {})
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -111,12 +117,13 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
   const dbOnline = ready?.database === 'ok'
   const ollamaOnline = ready?.ollama === 'ok'
 
+  const dockerOk = summary?.docker_sandbox?.startsWith('available')
   const subsystemNodes = [
-    { label: 'LOCAL LLM', status: ollamaOnline ? 'ONLINE' : 'STANDBY', ok: ollamaOnline, sub: '127.0.0.1:11434' },
+    { label: 'LOCAL LLM', status: ollamaOnline ? 'ONLINE' : 'STANDBY', ok: ollamaOnline, sub: summary?.ollama?.installed_models ? `${summary.ollama.installed_models.length} installed` : '127.0.0.1:11434' },
     { label: 'FASTAPI CORE', status: apiOnline ? 'ONLINE' : 'CHECKING', ok: apiOnline, sub: '127.0.0.1:8000' },
-    { label: 'DATABASE', status: dbOnline ? 'ONLINE' : 'STANDBY', ok: dbOnline, sub: 'SQLite / pgvector' },
-    { label: 'AGENT ENGINE', status: 'BOUNDED', ok: true, sub: 'LangGraph ReAct' },
-    { label: 'DOCKER SANDBOX', status: 'ISOLATED', ok: true, sub: 'network_mode=none' },
+    { label: 'DATABASE', status: dbOnline ? 'ONLINE' : 'STANDBY', ok: dbOnline, sub: summary?.scope ?? 'SQLite / pgvector' },
+    { label: 'CPU / RAM', status: summary?.system?.cpu_percent !== undefined ? `${summary.system.cpu_percent}% CPU` : '—', ok: summary?.system?.cpu_percent !== undefined, sub: summary?.system?.ram_percent !== undefined ? `${summary.system.ram_percent}% RAM` : 'psutil' },
+    { label: 'DOCKER SANDBOX', status: dockerOk ? 'DAEMON UP' : 'CHECK', ok: dockerOk, sub: summary?.docker_sandbox ?? 'probing…' },
   ]
 
   return (
@@ -233,7 +240,10 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
             </div>
             <div className="mt-2 text-2xl font-bold text-emerald-400">ENFORCED</div>
             <div className="mt-1 font-mono text-[11px] text-neutral-400">
-              JWT RBAC ({currentUser.role.toUpperCase()}) · Citation Guard
+              GPU: {summary?.gpu?.used_mb ?? '—'} / {summary?.gpu?.total_mb ?? '—'} MB ({summary?.gpu?.source ?? 'probe'})
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-neutral-400">
+              Assets: {summary?.assets?.total ?? '—'} · Investigations: {summary?.investigations ?? '—'} · Pending approvals: {summary?.pending_approvals ?? '—'}
             </div>
           </div>
         </section>

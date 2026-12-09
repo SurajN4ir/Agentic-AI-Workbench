@@ -129,6 +129,7 @@ async def init_db() -> None:
     import app.audit.models  # noqa: F401
     import app.benchmarks.models  # noqa: F401
     import app.identity.models  # noqa: F401
+    import app.investigations.models  # noqa: F401
     import app.knowledge.jobs  # noqa: F401
     import app.knowledge.models  # noqa: F401
     import app.sessions.models  # noqa: F401

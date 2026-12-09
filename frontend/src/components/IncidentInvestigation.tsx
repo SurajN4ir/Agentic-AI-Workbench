@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api/client'
 import type { IndustrialAssetItem } from './AssetRegistry'
-import { AlertCircle, CheckCircle2, FileSearch, Play, ShieldCheck, Sparkles } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Download, FileSearch, History, Play, ShieldCheck, Sparkles } from 'lucide-react'
 
 interface SearchHit {
   filename: string
@@ -42,6 +42,24 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<InvestigationResult | null>(null)
+  const [savedId, setSavedId] = useState<string | null>(null)
+  const [history, setHistory] = useState<any[]>([])
+  const [saveNote, setSaveNote] = useState<string | null>(null)
+
+  const loadHistory = async () => {
+    try { setHistory(await api.listInvestigations()) } catch { /* history is best-effort */ }
+  }
+  useEffect(() => { void loadHistory() }, [])
+
+  const exportReport = async (id: string) => {
+    try {
+      const blob = await api.exportInvestigationMd(id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url; a.download = `investigation_${id.slice(0, 8)}.md`; a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Export failed') }
+  }
 
   useEffect(() => {
     const token = api.getToken()
@@ -123,7 +141,7 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
             : 'Some claims flagged or ungrounded; review evidence carefully.',
       })
 
-      setResult({
+      const resObj: InvestigationResult = {
         assetCode,
         symptom,
         evidenceHits: hits,
@@ -132,7 +150,23 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         modelUsed: agentData.model_used || 'local',
         durationMs: Math.round(performance.now() - t0),
         steps,
-      })
+      }
+      setResult(resObj)
+      setSavedId(null); setSaveNote(null)
+      // Persist the investigation (evidence + verbatim agent analysis) for audit/report export.
+      try {
+        const saved = await api.createInvestigation({
+          asset_code: assetCode, symptom, evidence: hits,
+          analysis: agentData.response || '', citations_verified: agentData.citations_verified ?? null,
+          model_used: agentData.model_used || 'local', session_id: `inv_${Date.now().toString(36)}`,
+        })
+        setSavedId(saved.id)
+        setSaveNote(`Saved as investigation ${saved.id.slice(0, 8)} — exportable as a Markdown report.`)
+        void loadHistory()
+      } catch (e) {
+        setSavedId(null)
+        setSaveNote(`Run completed but persistence failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Investigation failed')
     } finally {
@@ -223,7 +257,14 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
                 <div className="whitespace-pre-wrap text-xs leading-relaxed text-neutral-200 rounded-xl border border-white/5 bg-black/25 p-4">
                   {result.analysis}
                 </div>
+                {saveNote && <p className="text-[11px] text-neutral-400">{saveNote}</p>}
                 <div className="flex flex-wrap gap-2">
+                  {savedId && (
+                    <button onClick={() => void exportReport(savedId)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
+                      <Download className="h-3.5 w-3.5" /> Export Report (.md)
+                    </button>
+                  )}
                   <button
                     onClick={() =>
                       onSubmitApproval(
@@ -288,6 +329,15 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
             </div>
           </div>
         )}
+        <section className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400 flex items-center gap-2"><History className="h-4 w-4 text-cyan-400" /> Saved Investigations ({history.length})</h3>
+          {history.length === 0 ? <p className="text-xs text-neutral-500">No saved investigations yet. Run one above — it persists with its evidence and agent analysis.</p> : history.map((h) => (
+            <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-[11px]">
+              <span className="text-neutral-300"><span className="font-mono text-cyan-300">{h.asset_code}</span> · {h.status} · {new Date(h.created_at).toLocaleString()} · citations: {h.citations_verified === null ? 'n/a' : String(h.citations_verified)}</span>
+              <button onClick={() => void exportReport(h.id)} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .md</button>
+            </div>
+          ))}
+        </section>
       </div>
     </div>
   )

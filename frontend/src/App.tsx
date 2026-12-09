@@ -46,6 +46,7 @@ import { ObservabilityConsole } from './components/ObservabilityConsole'
 import { AssetRegistry, type IndustrialAssetItem } from './components/AssetRegistry'
 import { IncidentInvestigation } from './components/IncidentInvestigation'
 import { PipelineInspector } from './components/PipelineInspector'
+import { GovernanceConsole } from './components/GovernanceConsole'
 
 type ChatMessage = {
   id: string
@@ -75,6 +76,8 @@ export const App: React.FC = () => {
   const [loginError, setLoginError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
+  const [tempToken, setTempToken] = useState<string | null>(null)
+  const [totpCode, setTotpCode] = useState('')
 
   // Active application area.
   const [activeTab, setActiveTab] = useState<
@@ -91,6 +94,7 @@ export const App: React.FC = () => {
     | 'approvals'
     | 'benchmarks'
     | 'observability'
+    | 'governance'
     | 'integrations'
   >('workbench')
   const [selectedAssetForInvestigation, setSelectedAssetForInvestigation] = useState<IndustrialAssetItem | null>(null)
@@ -330,8 +334,9 @@ export const App: React.FC = () => {
     setLoading(true)
     try {
       const resp = await api.login(username, password)
-      if (resp.requires_2fa) {
-        setLoginError('2FA challenge required. Complete TOTP verification.')
+      if (resp.requires_2fa && resp.temp_token) {
+        setTempToken(resp.temp_token)
+        setLoginError('Two-factor authentication enabled: enter the 6-digit TOTP code from your authenticator app.')
       } else {
         const user = await api.getMe()
         setCurrentUser(user)
@@ -342,6 +347,21 @@ export const App: React.FC = () => {
     } finally {
       setLoading(false)
     }
+  }
+
+  const handleVerify2fa = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!tempToken) return
+    setLoading(true); setLoginError(null)
+    try {
+      await api.verify2fa(tempToken, totpCode.trim())
+      setTempToken(null); setTotpCode('')
+      const user = await api.getMe()
+      setCurrentUser(user)
+      setPassword('')
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : '2FA verification failed')
+    } finally { setLoading(false) }
   }
 
   const handleLogout = async () => {
@@ -674,13 +694,13 @@ export const App: React.FC = () => {
           </div>
           <div>
             <h1 className="text-base font-semibold tracking-tight text-white leading-tight flex items-center gap-2">
-              Sovereign Workbench
+              ADAMN Workbench
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">
                 LOCAL-FIRST
               </span>
             </h1>
             <p className="text-xs text-neutral-400">
-              Confidential Industrial AI Engine &middot; Local-First Monolith
+              Sovereign Industrial Agentic AI Workbench &middot; Local-First Monolith
             </p>
           </div>
         </div>
@@ -794,9 +814,30 @@ export const App: React.FC = () => {
                 disabled={loading}
                 className="w-full mt-2 rounded-lg bg-white text-black font-semibold py-2 px-4 text-sm hover:bg-neutral-200 transition-colors disabled:opacity-50"
               >
-                {loading ? 'Authenticating...' : 'Sign In'}
+                {loading ? 'Authenticating...' : tempToken ? 'Use TOTP code below' : 'Sign In'}
               </button>
             </form>
+
+            {tempToken && (
+              <form onSubmit={handleVerify2fa} className="mt-4 space-y-3 rounded-lg border border-amber-800/60 bg-amber-950/30 p-3">
+                <label className="block text-xs font-medium text-amber-200">Authenticator (TOTP) code</label>
+                <div className="flex gap-2">
+                  <input
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value)}
+                    inputMode="numeric"
+                    autoFocus
+                    placeholder="123456"
+                    className="w-full rounded-lg bg-neutral-900 border border-neutral-800 px-3 py-2 text-sm font-mono tracking-widest text-white focus:border-neutral-600 focus:outline-none"
+                    required
+                  />
+                  <button type="submit" disabled={loading || totpCode.trim().length < 6} className="shrink-0 rounded-lg bg-amber-500 px-3 py-2 text-sm font-semibold text-black hover:bg-amber-400 disabled:opacity-50">
+                    {loading ? '…' : 'Verify'}
+                  </button>
+                </div>
+                <button type="button" onClick={() => { setTempToken(null); setLoginError(null) }} className="text-[11px] text-neutral-400 hover:text-white">Cancel 2FA step</button>
+              </form>
+            )}
           </div>
         </div>
       ) : (
@@ -852,6 +893,9 @@ export const App: React.FC = () => {
               </button>
               <button onClick={() => setActiveTab('observability')} aria-label="Observability" title="System Observability & Audit" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'observability' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <Activity className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Observability & Audit</span>
+              </button>
+              <button onClick={() => setActiveTab('governance')} aria-label="Governance" title="AI Sovereignty, Governance & Access" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'governance' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <ShieldCheck className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Governance & Access</span>
               </button>
               {currentUser.role === 'admin' && (
                 <button onClick={() => setActiveTab('integrations')} aria-label="Security and integrations" title="Security & integrations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'integrations' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
@@ -917,6 +961,8 @@ export const App: React.FC = () => {
                   ? 'Evaluations'
                   : activeTab === 'observability'
                   ? 'Observability & Audit'
+                  : activeTab === 'governance'
+                  ? 'Governance & Access'
                   : 'Security & integrations'}
                 <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-normal text-neutral-400">LOCAL-FIRST</span>
               </div>
@@ -1404,6 +1450,7 @@ export const App: React.FC = () => {
             {activeTab === 'observability' && (
               <ObservabilityConsole health={health} ready={ready} currentUser={currentUser} />
             )}
+            {activeTab === 'governance' && <GovernanceConsole currentUser={currentUser} />}
             {activeTab === 'approvals' && <ApprovalsConsole currentUser={currentUser} />}
             {activeTab === 'benchmarks' && <BenchmarkDashboard currentUser={currentUser} />}
             {activeTab === 'integrations' && currentUser.role === 'admin' && <IntegrationConsole />}

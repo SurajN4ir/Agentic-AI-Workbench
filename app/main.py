@@ -27,17 +27,22 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app.agent.router import router as agent_router
+from app.analytics.router import router as analytics_router
 from app.approvals.router import router as approvals_router
 from app.artifacts.router import router as artifacts_router
 from app.assets.router import router as assets_router
 from app.audit.router import router as audit_router
 from app.benchmarks.router import router as benchmarks_router
 from app.config import get_settings
+from app.dashboard.router import router as dashboard_router
 from app.database import check_database_health, engine, init_db
+from app.identity.admin_router import router as admin_users_router
 from app.identity.dependencies import get_current_user
 from app.identity.router import router as auth_router
 from app.integrations.router import router as integrations_router
+from app.investigations.router import router as investigations_router
 from app.knowledge.router import router as knowledge_router
+from app.models.router import router as model_ops_router
 from app.routing.router import router as routing_router
 from app.security_lab.router import router as security_lab_router
 from app.sessions.router import router as sessions_router
@@ -153,6 +158,11 @@ def create_app() -> FastAPI:
     app.include_router(sessions_router, prefix="/api/v1")
     app.include_router(approvals_router, prefix="/api/v1")
     app.include_router(assets_router, prefix="/api/v1")
+    app.include_router(analytics_router, prefix="/api/v1")
+    app.include_router(investigations_router, prefix="/api/v1")
+    app.include_router(dashboard_router, prefix="/api/v1")
+    app.include_router(model_ops_router, prefix="/api/v1")
+    app.include_router(admin_users_router, prefix="/api/v1")
 
 
 

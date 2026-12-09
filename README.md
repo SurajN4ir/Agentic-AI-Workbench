@@ -1,6 +1,6 @@
 # Sovereign On-Premise Agentic AI Workbench
 
-[![Tests](https://img.shields.io/badge/pytest-322%20passed%20%7C%201%20skipped-brightgreen.svg)](#test-and-verification-suite)
+[![Tests](https://img.shields.io/badge/pytest-374%20passed%20%7C%201%20skipped-brightgreen.svg)](#test-and-verification-suite)
 [![Browser acceptance](https://img.shields.io/badge/browser%20acceptance-13%2F13-success.svg)](#browser-and-docker-runtime-acceptance)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688.svg)](https://fastapi.tiangolo.com/)
@@ -286,7 +286,7 @@ The repository includes unit, integration, and acceptance checks. The commands b
 ```
 
 ### Automated Pytest Summary
-- **Latest full run (2026-12-07):** 322 passed, 1 skipped, 0 failed. The one skip was `tests/test_tools/test_adversarial_security.py::TestAdversarialFilesystem::test_symlink_escape_rejection` (symlink creation not permitted in this Windows environment).
+- **Latest full run (2026-12-09):** 374 passed, 1 skipped, 0 failed (ADAMN master-build pass on branch eat/adamn-master-build; see docs/TEST_REPORT.md). The one skip was `tests/test_tools/test_adversarial_security.py::TestAdversarialFilesystem::test_symlink_escape_rejection` (symlink creation not permitted in this Windows environment).
 - Note: The earlier 2026-10-26 pass (312 passed, 1 skipped, 0 failed in 85.82s) ran with local Ollama-backed integration tests; this does not establish application-wide or host network isolation.
 - In the ordinary restricted sandbox, Python's Windows asyncio socketpair initialization stalled before test execution. No global event-loop policy change was made.
 - See `eval/reports/open_source_integrations_report.md` for optional integration blockers, exact check commands, and deployment limitations.

@@ -684,6 +684,113 @@ class ApiClient {
     if (!res.ok) throw new Error(data.detail || 'Failed to record decision')
     return data
   }
+  // --- ADAMN modules ---
+  async verify2fa(tempToken: string, totpCode: string): Promise<TokenResponse> {
+    const res = await fetch('/api/v1/auth/2fa/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ temp_token: tempToken, totp_code: totpCode }),
+    })
+    const data = await res.json().catch(() => ({ detail: '2FA verification failed' }))
+    if (!res.ok) throw new Error(data.detail || '2FA verification failed')
+    if (data.access_token) this.setToken(data.access_token)
+    return data
+  }
+
+  async dashboardSummary(): Promise<any> {
+    const res = await fetch('/api/v1/dashboard/summary', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Dashboard summary failed')
+    return res.json()
+  }
+
+  async profileDataset(file: File): Promise<any> {
+    const formData = new FormData()
+    formData.append('file', file)
+    const headers: Record<string, string> = {}
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`
+    const res = await fetch('/api/v1/analytics/profile', { method: 'POST', headers, body: formData })
+    const data = await res.json().catch(() => ({ detail: 'Dataset profiling failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Dataset profiling failed')
+    return data
+  }
+
+  async seedDemoAssets(): Promise<any> {
+    const res = await fetch('/api/v1/assets/seed-demo', { method: 'POST', headers: this.getHeaders() })
+    const data = await res.json().catch(() => ({ detail: 'Seed failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Seed failed')
+    return data
+  }
+
+  async assetRisk(assetId: string): Promise<any> {
+    const res = await fetch(`/api/v1/assets/${assetId}/risk`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Risk assessment failed')
+    return res.json()
+  }
+
+  async createInvestigation(payload: any): Promise<any> {
+    const res = await fetch('/api/v1/investigations', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Save investigation failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Save investigation failed')
+    return data
+  }
+
+  async listInvestigations(): Promise<any[]> {
+    const res = await fetch('/api/v1/investigations', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async exportInvestigationMd(invId: string): Promise<Blob> {
+    const res = await fetch(`/api/v1/investigations/${invId}/export.md`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Export failed')
+    return res.blob()
+  }
+
+  async listVisionInspections(): Promise<any[]> {
+    const res = await fetch('/api/v1/knowledge/vision-inspections', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async modelStatus(): Promise<any> {
+    const res = await fetch('/api/v1/models/status', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Model status failed')
+    return res.json()
+  }
+
+  async unloadModel(model: string): Promise<any> {
+    const res = await fetch('/api/v1/models/unload', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ model }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Unload failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Unload failed')
+    return data
+  }
+
+  async listUsers(): Promise<User[]> {
+    const res = await fetch('/api/v1/auth/users', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Failed to list users (admin only)')
+    return res.json()
+  }
+
+  async createUser(payload: { username: string; name: string; password: string; role: string; email?: string }): Promise<User> {
+    const res = await fetch('/api/v1/auth/users', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Create user failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Create user failed')
+    return data
+  }
+
+  async setUserActive(userId: string, isActive: boolean): Promise<User> {
+    const res = await fetch(`/api/v1/auth/users/${userId}/active`, {
+      method: 'PATCH', headers: this.getHeaders(), body: JSON.stringify({ is_active: isActive }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Update user failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Update user failed')
+    return data
+  }
 }
 
 export const api = new ApiClient()
