@@ -186,7 +186,8 @@ class AgentService:
         val_result = citation_validator.validate(raw_response, tool_results)
         model_validation = val_result
         evidence_fallback_used = False
-        if not val_result.is_valid and final_state.get("status") not in {"failed", "error"}:
+        has_supported_citation = any(d.status.value == "SUPPORTED" for d in val_result.details)
+        if not val_result.is_valid and not has_supported_citation and final_state.get("status") not in {"failed", "error"}:
             table_answer = citation_validator.build_tabular_extreme_answer(request.prompt, tool_results)
             if table_answer:
                 table_validation = citation_validator.validate(table_answer, tool_results)
@@ -443,7 +444,8 @@ class AgentService:
                     val_res = CitationValidator().validate(raw_res, all_tool_results)
                     model_validation = val_res
                     evidence_fallback_used = False
-                    if not val_res.is_valid and node_update.get("status") not in {"failed", "error"}:
+                    has_supported_citation = any(d.status.value == "SUPPORTED" for d in val_res.details)
+                    if not val_res.is_valid and not has_supported_citation and node_update.get("status") not in {"failed", "error"}:
                         validator = CitationValidator()
                         table_answer = validator.build_tabular_extreme_answer(request.prompt, all_tool_results)
                         if table_answer:
