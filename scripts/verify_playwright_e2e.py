@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -19,10 +20,12 @@ OUT = Path("eval/reports/playwright")
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--user", default="adamn_demo")
-    ap.add_argument("--password", default="ADAMN-Demo-Pass-2026!")
+    ap.add_argument("--user", default=os.environ.get("E2E_USER", ""))
+    ap.add_argument("--password", default=os.environ.get("E2E_PASSWORD", ""))
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     args = ap.parse_args()
+    if not args.user or not args.password:
+        ap.error("Provide --user and --password (or set E2E_USER and E2E_PASSWORD).")
     OUT.mkdir(parents=True, exist_ok=True)
     results: list[dict] = []
     console_errors: list[str] = []
