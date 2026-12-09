@@ -1,0 +1,13 @@
+{
+  "path": "D:\\AGENTIC AI MAJOR PROJECT\\eval\\phase-master-2026-12-08\\qdrant-runtime-store",
+  "collection": "synthetic_validation_75d2f5563d",
+  "insert_and_search": true,
+  "metadata_filter": true,
+  "upsert_update": true,
+  "persist_after_reopen": true,
+  "delete": true,
+  "synthetic_point_ids": [
+    "dde82098-aec2-4aac-bd19-8dfe4e8b83fd",
+    "de000c13-6f8a-4671-bb69-bc7050e988a7"
+  ]
+}

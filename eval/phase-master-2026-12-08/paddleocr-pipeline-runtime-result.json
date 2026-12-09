@@ -1,0 +1,12 @@
+{
+  "fixture": "eval\\fixtures\\ocr\\table_pump_telemetry.png",
+  "engine": "paddleocr",
+  "confidence": 0.9898454755544662,
+  "latency_seconds": 21.116,
+  "error": null,
+  "text": "PUMP_ID\nPRESSURE_PSI\nFLOW_GPM\nTEMP_C\nSTATUS\nP-101\n145.2\n320\n62.4\nNOMINAL\nP-102\n188.7\n410\n78.1\nELEVATED\nP-103\n92.0\n150\n45.0\nSTANDBY",
+  "expected_visible_values_verified": [
+    "P-101",
+    "145.2"
+  ]
+}

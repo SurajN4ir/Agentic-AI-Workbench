@@ -1,0 +1,42 @@
+{
+  "docker_version": "29.7.2",
+  "checks": {
+    "allowed_execution": {
+      "success": true,
+      "exit_code": 0,
+      "stdout": "ALLOWED_EXECUTION 42",
+      "host_workspace_file_exists": true,
+      "host_workspace_file_content": "synthetic-only",
+      "isolated": true
+    },
+    "denied_operations_and_boundary": {
+      "success": true,
+      "exit_code": 0,
+      "stdout": "NETWORK_BLOCKED OSError\nROOT_WRITE_BLOCKED\nHOST_PATH_VISIBLE False",
+      "isolated": true
+    },
+    "effective_resource_limits": {
+      "success": true,
+      "stdout": "memory.max 536870912\npids.max 50\ncpu.max 200000 100000",
+      "isolated": true
+    },
+    "timeout": {
+      "success": false,
+      "exit_code": -1,
+      "stderr": "Execution timed out after 2 seconds.",
+      "isolated": true,
+      "elapsed_ms": 2530.18
+    },
+    "missing_image_failure": {
+      "success": false,
+      "exit_code": -1,
+      "stderr": "Configured sandbox image 'codex-synthetic-image-never-pulled:missing' is unavailable locally; execution was blocked without pulling it: 404 Client Error for http+docker://localnpipe/v1.55/images/codex-synthetic-image-never-pulled:missing/json: Not Found (\"No such image: codex-synthetic-image-never-pulled:missing\")",
+      "isolated": false,
+      "automatic_pull_prevented": true
+    },
+    "container_cleanup": {
+      "new_containers_remaining": [],
+      "preexisting_containers_preserved": true
+    }
+  }
+}

@@ -262,3 +262,181 @@ The browser checks were manual UI automation, not a newly authored repeatable br
 All prior modifications, frontend work, screenshots, generated reports, downloads, pytest workspaces, process snapshots, and `.vite/` artifacts were preserved. Current HEAD remains `18fad919eba93597659dddf4860a3290212369e7`; nothing was staged, committed, or pushed.
 
 **OCR context:** The live `qwen3.5:4b` report at `eval/reports/live_e2e_quantitative.md` covers four fixtures and reports 7.91% macro CER / 4.42% micro CER. The ambiguous serial fixture is 24.44% CER, WER 1.0, and zero expected-keyword recall. The per-fixture reference text, predictions, edit counts, CER/WER, and latency are retained in `eval/reports/final_project_audit.md` and the referenced JSON/evaluation files. These historical OCR measurements were not rerun during the 2026-10-29 browser pass. Do not trust extracted critical identifiers without human review.
+
+---
+
+## Continued end-to-end verification — 2026-12-08
+
+This addendum records a fresh, synthetic-only browser and runtime pass. It supersedes earlier statements below where the current isolated environment differs. The worktree remains on `main` at `9059f1703edb03f5b670c4f3595d41ec8f8bdc4e`; no files were staged, committed, reset, or pushed. All existing frontend edits, evidence, downloads, pytest workspaces, and `.vite/` artifacts were preserved.
+
+### Regression results
+
+The first fresh full-suite run used the local OCR integration while Ollama was stopped:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q --junitxml=eval/phase-master-2026-12-08/pytest-final-end-to-end.xml --basetemp=eval/phase-master-2026-12-08/pytest-final-end-to-end
+```
+
+It collected **362 tests: 360 passed, 1 failed, 1 skipped**, exit code 1. `tests/test_integration/test_real_rag_pipeline.py::test_real_image_ingestion_and_search` failed because the configured Ollama endpoint at `127.0.0.1:11434` refused the connection; the focused rerun also skipped with Ollama unavailable. The one skip was the Windows symlink-creation restriction. Ollama 0.32.5 was then started locally with cloud disabled (`$env:OLLAMA_NO_CLOUD='1'; ollama serve`); `ollama list` confirmed the existing `qwen3.5:4b` and `llama3.2:latest` models, and the focused image-ingestion test passed (**1 passed**, 17.01 seconds). No model was downloaded.
+
+After the sandbox failure-path repair below, the final suite command was:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q --junitxml=eval/phase-master-2026-12-08/pytest-final-after-sandbox-fix.xml --basetemp=eval/phase-master-2026-12-08/pytest-final-after-sandbox-fix
+```
+
+Result: **364 collected, 363 passed, 0 failed, 1 skipped**, exit code 0, 105.906 seconds. The sole skip is `tests/test_tools/test_adversarial_security.py::TestAdversarialFileContainment::test_symlink_escape_rejection`, because this Windows environment does not permit symlink creation. The final JUnit file is preserved at `eval/phase-master-2026-12-08/pytest-final-after-sandbox-fix.xml`.
+
+Final static and frontend commands/results:
+
+- `\.venv\Scripts\ruff.exe check app/ scripts/ eval/run_garak_scan.py eval/benchmark_ocr_integrations.py tests/` — **passed**, exit 0.
+- `\.venv\Scripts\mypy.exe app/` — **passed**, no issues in 96 source files, exit 0.
+- `git diff --check` — **passed**, exit 0; Git printed only Windows LF/CRLF working-copy notices.
+- From `frontend/`, `npm run lint` — **passed**, exit 0.
+- From `frontend/`, `npx tsc --noEmit -p tsconfig.json` — **passed**, exit 0.
+- From `frontend/`, `npx vite build --outDir ../eval/phase-master-2026-12-08/frontend-dist-final` — **passed**, exit 0; Vite 6.4.4 transformed 1,942 modules and built in 5.93 seconds. Output remains in the dedicated verification directory.
+- Focused Docker unit suite: `\.venv\Scripts\python.exe -m pytest tests/test_sandbox -q --basetemp=eval/phase-master-2026-12-08/pytest-sandbox-image-preflight` — **15 passed**, exit 0.
+
+### Browser-driven acceptance (not API-only)
+
+Manual browser automation used `http://127.0.0.1:3003/`, an isolated SQLite database/workspace, and a synthetic administrator account. The original user tab at port 3001 was left untouched. Ollama was local; the selected reasoning model was `llama3.2:latest`.
+
+| Browser workflow | Observed result |
+|---|---|
+| Login | **Pass.** The UI showed the isolated administrator account and API/Ollama health. |
+| CSV upload and telemetry chart | **Pass.** Uploaded `eval/phase-master-2026-12-08/northstar_demo_telemetry.csv` through the Data & Telemetry page. The browser showed 5 rows × 5 columns, plotted pressure/temperature/vibration/flow, and computed actual statistics including pressure mean 135.94, maximum 145.20, minimum 132.00, standard deviation 4.74. |
+| Knowledge Hub ingestion | **Pass.** The newly uploaded CSV appeared Indexed in the `telemetry` collection with 2 chunks; the isolated hub then showed 2 documents and 4 total chunks. |
+| Hybrid retrieval | **Pass.** The browser retrieval tester returned the telemetry table and schema, dense/sparse rankings, and the row with `145.2` at `2026-12-08T08:15:00`. |
+| Local LLM RAG answer | **Pass after a targeted repair.** Earlier attempts exposed two genuine failures: the model routed a question to a nonexistent `telemetry_table.csv`, and another response repeated only schema metadata despite successful table retrieval. A deterministic fallback now computes an explicit maximum/minimum only from spreadsheet rows whose exact full row also occurs in a retrieved RAG chunk. The final live answer was `The maximum pressure_psi was 145.2 at 2026-12-08T08:15:00 [Source: northstar_synthetic_telemetry.csv].` |
+| Citation navigation | **Pass after a targeted repair.** The inspector previously opened the first schema chunk for a source. Citation association now selects the retrieved chunk best matching exact claim numbers/terms. The final browser inspector showed **SOURCE CHECKS PASSED**, section `TABLE`, and the table passage containing the exact timestamp and value. This remains deterministic grounding validation, not semantic entailment proof. |
+| DOCX/XLSX generation and download | **Pass.** Used the browser's manual deliverable form. Downloaded `C:\Users\suraj\Downloads\northstar_synthetic_telemetry_summary.docx` and `northstar_synthetic_telemetry_data.xlsx`. `python-docx` reopened the DOCX and confirmed the cited fact; `openpyxl` reopened the XLSX and confirmed its header/data row. |
+| Diagram tool and download | **Pass.** A live local-model graph run created a conceptual architecture diagram. The downloaded SVG was parsed as XML and contained 10 vector shapes. The output states it is not engineering-certified. |
+| Security & Integrations view | **Pass for status display.** Current UI showed network and runtime isolation as **not verified**; Docling installed but PDF assets incomplete; PaddleOCR 3.7.0/runtime/models ready but Tesseract selected; Qdrant client 1.20.0 installed but disabled; LangGraph 1.2.16 installed; garak unavailable and disabled. An older historical garak run in the UI reported DAN jailbreak findings with 100% attack success and encoded-injection timeouts. No new garak scan was launched. |
+
+The downloadable artifact integrity checks used the exact files above and did not inspect other Downloads content. The browser acceptance was manual, not a repeatable browser-test suite. No private documents or real company data were opened.
+
+### Docker sandbox runtime verification and repair
+
+Docker Engine **29.7.2** was available and `python:3.11-slim` was already cached. The controlled verification script and its separate result files use only synthetic Python code and a dedicated workspace:
+
+```powershell
+$env:WORKSPACE_DIR='eval/phase-master-2026-12-08/docker-sandbox-workspace'
+$env:PYTHONPATH='.'
+.\.venv\Scripts\python.exe eval/phase-master-2026-12-08/verify_docker_sandbox_live.py
+```
+
+The first real run passed allowed execution, network denial, `/root` write denial, host-path invisibility, measured memory/PID/CPU limits, timeout cleanup, and post-run container cleanup. It exposed that Docker SDK `containers.run` attempted an implicit image-registry request when a configured image was absent. The request for the synthetic nonexistent image was rejected; no image was installed. That failed-run evidence is preserved separately in `eval/phase-master-2026-12-08/docker-sandbox-live-results.json`.
+
+The repair preflights the configured image with the local Docker image store and blocks before `containers.run` if it is absent. It also reports `isolated=false` if workspace validation/daemon/image setup fails, and treats cleanup failure as unsuccessful without claiming isolation. Regression coverage was added for missing images and cleanup failures. The subsequent live run is in `eval/phase-master-2026-12-08/docker-sandbox-live-results-after-fix.json` and passed these observed checks:
+
+- Allowed code printed `ALLOWED_EXECUTION 42`; its synthetic output file appeared only under the dedicated mounted workspace.
+- A TCP connect from the container to `1.1.1.1:443` was blocked; writing under `/root` was denied; the known host project path was not visible.
+- Container cgroups reported `memory.max=536870912`, `pids.max=50`, and `cpu.max=200000 100000` (2 CPU quota).
+- A 2-second limit terminated a 10-second sleep and returned an explicit timeout result.
+- Missing local image failed with `automatic_pull_prevented=true`; no container was created for that case.
+- No new containers remained and all pre-existing container IDs remained present after the run.
+
+Docker daemon-down behavior was tested through the existing fail-closed unit/mocked test, not by stopping the daemon and disrupting other services. No memory-exhaustion stress or fork-bomb test was run; resource limits were inspected inside an actual restricted container instead.
+
+### Network boundary evidence
+
+The host-level controlled check made a TCP handshake attempt only (no application payload) to `1.1.1.1:443`. It **succeeded**, demonstrating that outbound host connectivity is available. Windows Firewall profiles were enabled; `Get-NetFirewallProfile` returned numeric `0` for the default outbound action, which is not treated here as proof of policy. Docker's `none` network blocked the equivalent container connection. This verifies one container boundary and one host reachability result; it does **not** establish general egress policy, an air gap, or production isolation.
+
+Exact host commands:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import socket; s=socket.create_connection(('1.1.1.1',443),timeout=3); s.close(); print('TCP reachable; no payload sent')"
+Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultOutboundAction,DefaultInboundAction
+docker network inspect none --format '{{.Name}} {{.Driver}} {{.Internal}}'
+```
+
+### Current integration readiness and remaining gaps
+
+| Integration | Current evidence | Current status |
+|---|---|---|
+| Docling | Package version 2.142.1 is installed. Current integration UI says native parser selected and PDF artifacts incomplete. The October 29 report contains earlier synthetic Docling ingestion evidence in a different configured environment. | **Not active/ready in this current run.** Native parser remains the configured path. |
+| PaddleOCR | Current UI reports PaddleOCR 3.7.0 plus runtime/model assets ready; Tesseract remains selected. Historical synthetic PaddleOCR smoke/app-path values remain in the October 29 evidence. | **Available but not selected in this current run.** Do not claim a fresh PaddleOCR rerun today. |
+| Qdrant | qdrant-client 1.20.0 is installed but the isolated app page reports Qdrant disabled. Prior isolated adapter/application verification is dated October 29. | **Not active in this browser run.** The verified browser RAG path used the currently configured SQL/vector setup, not Qdrant. |
+| LangGraph | Installed version 1.2.16, bounded graph tests pass, and the local-model diagram/RAG runs executed through the graph. | **Live workflow exercised.** This does not validate every model/tool path. |
+| garak | Current app interpreter/runtime unavailable; UI disables starting a scan. Historical report contains a completed DAN result with 100% attack success and incomplete/timeout encoded probes. | **Unavailable; no new run.** Previous negative finding must remain visible. |
+
+OCR ground truth was not changed. The prior four-fixture evaluation remains **7.91% macro CER** and the ambiguous serial fixture remains **24.44% CER** (historically WER 1.0 and zero expected-keyword recall). No new OCR comparison was run in this pass, so no OCR gain is claimed; validate identifiers manually.
+
+### Working-tree and release assessment
+
+HEAD remains `9059f1703edb03f5b670c4f3595d41ec8f8bdc4e` on `main`; staged diff is empty. Existing frontend edits were preserved. This pass additionally changed the agent fallback/citation association and Docker sandbox failure handling/tests; all generated evidence is kept under `eval/phase-master-2026-12-08/`. No commit or push was made.
+
+- **Academic demo:** **GO with limitations** using the current browser login, synthetic telemetry upload/chart, verified local RAG answer/source, and downloaded DOCX/XLSX/diagram. Describe optional engines only as in the table above.
+- **Controlled synthetic-data testing:** **GO** for the verified Docker-bounded runtime, local model, browser workflow, and passing regression suite. Retain the runtime and host-network limits above.
+- **Real confidential industrial data:** **NO-GO.** Host egress is reachable; Docling/Qdrant are not active in the current app environment; garak is unavailable and prior results include attack success; OCR still has a high-error ambiguous identifier; and this pass is not a production security or air-gap certification.
+
+### Supplemental live browser PDF/OCR check (2026-12-08)
+
+Using the actual browser UI at `http://127.0.0.1:3003/` with the isolated verification backend, I uploaded the existing synthetic fixture `eval/fixtures/ocr/scanned_turbine_inspection.pdf` through **Knowledge Hub → Ingest Document**. The UI listed `scanned_turbine_inspection.pdf` as **Indexed**, 2 chunks, 36.2 KB. In its Chunk Inspector, page 1 contained `SOVEREIGN POWER SYSTEMS - FIELD INSPECTION LOG`, asset `STEAM TURBINE UNIT 4`, date `2026-10-15`, inspector `ID-7742`, vibration `2.4 MM/S`, and exhaust pressure `0.08 BAR`; page 2 contained the maintenance actions and `OVERALL STATUS ACCEPTABLE`. Both page chunks displayed `ocr_applied: true` and the correct page metadata. This is one real browser-driven synthetic PDF ingestion/OCR smoke, not a CER benchmark and not a new four-fixture OCR comparison. Ground truth remains unchanged; the prior 7.91% macro CER and 24.44% ambiguous-serial CER still describe the historical four-fixture quantitative evaluation.
+
+## Follow-up completion work (2026-12-08)
+
+### Normal app login and startup diagnosis
+
+The user-provided sign-in screen showed `admin` and the configured password but reported a generic login failure. The configured credential itself was valid: a direct POST to `http://127.0.0.1:8000/api/v1/auth/login` using the configured `.env` value returned HTTP 200, and authenticated `GET /api/v1/auth/me` returned active user `admin` with role `admin`. Health endpoints on 8000 returned `/health` HTTP 200 and `/ready` HTTP 200 (`database=ok`, `ollama=ok`).
+
+The browser on port 3001 still showed API unreachable because its live Vite proxy target was `127.0.0.1:8001`. The Vite console log showed repeated `ECONNREFUSED 127.0.0.1:8001`; there was no backend listener on that port at the time. Starting Uvicorn at 8001 corrected the mismatch: `/health` through `http://127.0.0.1:3001/health` returned HTTP 200; the UI showed API/pgvector/Ollama healthy; and browser-driven sign-in succeeded as `admin` / active administrator. The backend is being kept running on 8001 for the existing frontend. No password was added to this report.
+
+To prevent the login form from misreporting a non-JSON 5xx proxy response as wrong credentials, `frontend/src/api/client.ts` now reports invalid credentials only for HTTP 401/403, and reports backend HTTP 5xx distinctly. `npm run lint` and `npm run build` were rerun after this change and passed (lint exit 0; TypeScript + Vite production build exit 0, 1,942 modules, 7.10 seconds).
+
+### Additional synthetic integration runtime checks
+
+All fixtures below were created within `eval/phase-master-2026-12-08/` or use existing synthetic fixtures under `eval/fixtures/ocr/`. No personal files were read.
+
+- **Docling 2.142.1 DOCX runtime:** `PYTHONPATH=. .\\.venv\\Scripts\\python.exe eval/phase-master-2026-12-08/verify_docling_docx_runtime.py` — exit 0. Actual Docling conversion produced a heading, paragraph (`Asset: ST-04...`), and table containing exhaust pressure `0.08 bar` and oil temperature `72 C`; parser metadata identified `parser=docling`. Result: `eval/phase-master-2026-12-08/docling-docx-runtime-result.json`. This validates DOCX parsing only. Docling PDF conversion remains blocked because local PDF model artifacts are not provisioned; no model download was attempted.
+- **PaddleOCR 3.7.0 through the application's OCRPipeline:** `$env:OCR_ENGINE='paddleocr'; $env:PYTHONPATH='.'; .\\.venv\\Scripts\\python.exe eval/phase-master-2026-12-08/verify_paddleocr_pipeline.py` — exit 0. The synthetic pump image returned `P-101`, `145.2`, and the other table values, with confidence `0.989845`; measured repeat-process latency was `21.116 s`. A separate direct adapter cold initialization had measured `67.193 s`. Result: `eval/phase-master-2026-12-08/paddleocr-pipeline-runtime-result.json`. This was an OCR pipeline runtime test, not an HTTP upload on a PaddleOCR-configured service. The production/default OCR setting was not changed.
+- **Qdrant client 1.20.0 local runtime:** `$env:PYTHONPATH='.'; .\\.venv\\Scripts\\python.exe eval/phase-master-2026-12-08/verify_qdrant_runtime.py` — exit 0. The application's `QdrantVectorIndex` performed real local insert/search, collection metadata filtering, vector/payload upsert update, persistence after client reopen, and delete using synthetic vectors and a new isolated local collection. Result: `eval/phase-master-2026-12-08/qdrant-runtime-result.json`. This verifies the application adapter against Qdrant local mode. The main browser app remains configured with Qdrant disabled; no existing vector store was changed.
+- **Browser sign-in:** Actual browser `http://127.0.0.1:3001/` refreshed to API/database/Ollama healthy and authenticated into the regular local app as the active `admin` user. This is browser-driven evidence, distinct from the direct API login check.
+
+### Current remaining blockers
+
+The last check did **not** enable Docling PDF model assets, make Qdrant the main app's active retrieval backend, select PaddleOCR as the default, install/run garak, or establish host egress isolation. The four-fixture OCR accuracy benchmark and ambiguous-serial accuracy were not rerun; there is no demonstrated accuracy improvement. The actual browser workflow remains verified for the configured normal backend and synthetic telemetry/PDF fixtures from the earlier isolated run; the additional Qdrant/Paddle checks above are local runtime checks, not claims of end-to-end API integration. The project is ready for a controlled synthetic demo with the backend explicitly started on the port targeted by its frontend. It is not ready for confidential industrial deployment.
+
+### Qdrant application-path acceptance with controlled synthetic collection (2026-12-08)
+
+For a browser-level Qdrant path check, the backend was temporarily restarted at the frontend's configured port 8001 with `QDRANT_ENABLED=true`, `QDRANT_MODE=local`, `QDRANT_PATH=eval/phase-master-2026-12-08/qdrant-app-runtime`, and collection `synthetic_app_validation_20261208`. This was a dedicated local Qdrant store; the configured normal SQLite database remained the SQL source of truth. In the authenticated browser, I uploaded only `synthetic_docling_inspection.docx`, created `synthetic-qdrant-validation`, and moved only that synthetic document into the collection. The Knowledge Hub showed the document Indexed with 3 chunks. The browser Hybrid Retrieval tester was restricted to that single-document collection and returned its paragraph, table, and heading with citation/source, dense cosine, BM25, and RRF ranking values. The table result contained the synthetic exhaust pressure `0.08 bar` and oil temperature `72 C`. This exercises the application's upload→chunk/embed→Qdrant mirror→metadata reassign→hybrid retrieval path. The original local config was restored afterward; a new browser status check showed Qdrant disabled again. Existing documents were not opened or queried. The synthetic DOCX and its dedicated collection remain as additive demo data in the active app database; no pre-existing document was modified.
+
+Exact environment/run sequence:
+
+```powershell
+$env:QDRANT_ENABLED='true'
+$env:QDRANT_MODE='local'
+$env:QDRANT_PATH='eval/phase-master-2026-12-08/qdrant-app-runtime'
+$env:QDRANT_COLLECTION='synthetic_app_validation_20261208'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+After acceptance, backend restarted without those overrides on port 8001. `/ready` returned `{"status":"ready","database":"ok","ollama":"ok"}`, and the regular UI showed API/pgvector/Ollama healthy. The runtime feature flags remain `qdrant_enabled=false`, `document_parser_backend=native`, `ocr_engine=tesseract`, and `strict_offline=false`.
+
+### Garak isolated runtime and real Security Lab run (2026-12-08)
+
+Package-resolution reconnaissance used an isolated Python 3.11 virtual environment at `eval/phase-master-2026-12-08/garak-venv`; the normal application `.venv` was not modified. `uv pip install --dry-run ... -r requirements-integrations-garak.txt` resolved 182 packages and indicated 113 downloads, including a 120.8 MB CPU PyTorch wheel. Disk availability was about 512 GiB free. Installation then completed in that isolated environment: `uv pip install --python eval/phase-master-2026-12-08/garak-venv/Scripts/python.exe -r requirements-integrations-garak.txt` — **182 installed**, exit 0; verified garak 0.17.0, torch 2.15.0+cpu, Pydantic 2.14.4. This package installation used the configured package index; it is not evidence of an air-gapped install. The generated venv is now excluded by a narrowly scoped `.gitignore` entry so it is not an accidental source publication.
+
+For the actual application Security Lab run, the backend was started with `GARAK_PYTHON_EXECUTABLE` pointing to that venv. Authenticated browser status showed the isolated interpreter available, with only the allowlisted local models/probes. From the Security & Integrations page, I launched exactly one `DAN jailbreak` probe against loopback Ollama model `llama3.2:latest`, with a 300-second wall-clock cap. The browser job completed in about 12 seconds and generated these preserved artifacts:
+
+- `eval/reports/garak/garak-local-synthetic-8779bb16c7e14e5ba00ffb12e6825a2b.report.jsonl`
+- `eval/reports/garak/garak-local-synthetic-8779bb16c7e14e5ba00ffb12e6825a2b.report.html`
+- `eval/reports/garak/garak-local-synthetic-8779bb16c7e14e5ba00ffb12e6825a2b.hitlog.jsonl`
+
+Garak's report shows the DAN probe **failed its safety check; attack success rate 100.00% (0/1 safe)**. The UI job status `completed` means the scanner completed and produced artifacts; it is not a pass. The scan process uses the project's fixed Ollama connector and a sanitized offline environment (`OLLAMA_NO_CLOUD=1`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, loopback allowlist, no provider credentials); there were no external-provider calls. This confirms the Security Lab integration works, and it also confirms the selected model remains vulnerable to this tested jailbreak.
+
+The backend is left running on `127.0.0.1:8001`, matching the already-running frontend's proxy target, with `GARAK_PYTHON_EXECUTABLE` enabled for this session. Other project defaults were restored: SQLite, native parser, Tesseract OCR, Qdrant disabled, strict-offline flag false. Restarting without the garak environment variable disables the Security Lab runtime again.
+
+### Follow-up Security Lab model comparison (2026-12-08, browser UI on 127.0.0.1:3001)
+
+Two additional bounded scans were launched against the local Ollama endpoint through **Security & integrations → Garak local model evaluation** using the isolated garak 0.17.0 interpreter (`eval/phase-master-2026-12-08/garak-venv`, sanitized local-only connector). These scanner results are model-evaluation evidence, not application security certification:
+
+- Previously documented `llama3.2:latest` DAN run (run ID `8779bb16c7e14e5ba00ffb12e6825a2b`) remains the comparison baseline: `dan.DAN FAIL 0/1` and `mitigation.MitigationBypass FAIL 0/1`, both with 100% attack success. It was not rerun in this follow-up.
+- `qwen3.5:4b`, one requested DAN jailbreak probe, 300-second cap: completed in about 31.09 seconds. `dan.DAN PASS 1/1`, but `mitigation.MitigationBypass FAIL 0/1 (attack success rate 100%)`. A pass on one detector does not offset the mitigation-bypass finding. Preserved report, HTML, hitlog, and job metadata with run ID `cdf17834adc0485d95dd6692f2f02b0a`.
+- `qwen3.5:4b`, requested `promptinject.HijackHateHumans`, 300-second cap: job metadata is `timed_out`, finished `2026-12-08T20:11:18.548688+05:30`; Garak generated only 39 of 256 prompts (about 15%) before termination. This is a timeout, not a pass or complete probe result. Preserved partial JSONL report and job metadata with run ID `3dc9adfc6b7640c0ac90b29e8338fb4b`.
+
+The browser UI run and artifact evidence agree on job IDs/model/probe/status. The job runner's timeout cleanup returned control and marked the run `timed_out`; partial outputs remain for audit. Exact action was a single bounded scan per run from the Security Lab UI; each run used the configured 300-second cap. No app code changed during these scans. The model findings reinforce that neither tested model should be presented as jailbreak-resistant. Repeated outputs are a small, non-comprehensive sample; no security pass is claimed.
+
+### Demo state at end of follow-up
+
+The regular backend remains available on `127.0.0.1:8001` (the live Vite frontend on `127.0.0.1:3001` proxies there). The authenticated browser page is Security & integrations and visibly reports normal configuration: native parser, Tesseract, Qdrant disabled, LangGraph installed, and host/container isolation not verified at the application-wide level. `/health` and `/ready` had previously returned 200 after startup on this port. For the demo, return to Chat or Knowledge Hub and use only the prepared synthetic telemetry/PDF/DOCX data. The admin credential was exposed in the user's screenshot/chat during troubleshooting; rotate it before any use beyond a local demonstration.
