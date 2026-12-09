@@ -34,7 +34,7 @@ class SandboxExecutionResult(BaseModel):
     execution_time_ms: float = 0.0
     generated_files: list[str] = Field(default_factory=list)
     steps: list[str] = Field(default_factory=list)
-    isolated: bool = True
+    isolated: bool = False
 
 
 class DockerSandbox:
@@ -99,7 +99,7 @@ class DockerSandbox:
                 exit_code=-1,
                 execution_time_ms=(time.perf_counter() - start_time) * 1000,
                 steps=steps + [f"Boundary check: Failed ({err})"],
-                isolated=True,
+                isolated=False,
             )
 
         # Record initial files for generated files diffing
@@ -122,13 +122,34 @@ class DockerSandbox:
                 exit_code=-1,
                 execution_time_ms=duration_ms,
                 steps=steps + ["Daemon status: Unreachable", "Action: Execution blocked (fail-closed)"],
-                isolated=True,
+                isolated=False,
             )
 
         container = None
         stdout = ""
         stderr = ""
         exit_code = -1
+        cleanup_error: str | None = None
+
+        # Docker SDK's containers.run may request a registry pull when an image is
+        # missing. Never allow an implicit network access during sandbox startup.
+        try:
+            client.images.get(self.image)
+            steps.append("Sandbox image status: Available locally; no pull required")
+        except Exception as exc:
+            error_msg = (
+                f"Configured sandbox image '{self.image}' is unavailable locally; "
+                f"execution was blocked without pulling it: {exc}"
+            )
+            logger.error("Sandbox image preflight failed: %s", error_msg)
+            return SandboxExecutionResult(
+                success=False,
+                stderr=error_msg,
+                exit_code=-1,
+                execution_time_ms=(time.perf_counter() - start_time) * 1000,
+                steps=steps + ["Image status: Unavailable locally", "Action: Execution blocked; no image pull attempted"],
+                isolated=False,
+            )
 
         try:
             # 3. Launch isolated container
@@ -179,14 +200,19 @@ class DockerSandbox:
                 try:
                     container.remove(force=True)
                 except Exception as remove_err:
+                    cleanup_error = str(remove_err)
                     logger.warning("Failed to remove container: %s", remove_err)
+        if cleanup_error:
+            cleanup_message = f"Container cleanup failed: {cleanup_error}"
+            stderr = f"{stderr}\n{cleanup_message}".strip()
+            steps.append(cleanup_message)
 
         # 4. Compute generated files
         current_files = {f.name for f in session_workspace.iterdir()} if session_workspace.exists() else set()
         new_files = sorted(current_files - initial_files)
 
         duration_ms = (time.perf_counter() - start_time) * 1000
-        success = exit_code == 0
+        success = exit_code == 0 and cleanup_error is None
 
         return SandboxExecutionResult(
             success=success,
@@ -196,5 +222,5 @@ class DockerSandbox:
             execution_time_ms=round(duration_ms, 2),
             generated_files=new_files,
             steps=steps,
-            isolated=True,
+            isolated=container is not None and cleanup_error is None,
         )

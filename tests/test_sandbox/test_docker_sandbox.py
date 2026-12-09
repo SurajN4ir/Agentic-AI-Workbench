@@ -7,6 +7,7 @@ Verifies security containment parameters, fail-closed behavior, and timeout enfo
 
 from unittest.mock import MagicMock
 
+import docker
 from app.sandbox.docker_sandbox import DockerSandbox
 
 
@@ -28,7 +29,7 @@ class TestDockerSandbox:
         assert res.exit_code == -1
         assert "Docker daemon is unavailable" in res.stderr
         assert "host operating system is strictly prohibited" in res.stderr
-        assert res.isolated is True
+        assert res.isolated is False
 
     def test_container_security_parameters_enforced(self) -> None:
         """Verifies container is created with strict security constraints."""
@@ -99,4 +100,35 @@ class TestDockerSandbox:
         res = sandbox.execute("print(1)", session_id="bad/session/escape")
         assert res.success is False
         assert "Workspace boundary error" in res.stderr
+        assert res.isolated is False
         mock_client.containers.run.assert_not_called()
+
+    def test_missing_image_fails_without_claiming_isolation(self) -> None:
+        mock_client = MagicMock()
+        mock_client.images.get.side_effect = docker.errors.ImageNotFound("synthetic image absent")
+        sandbox = DockerSandbox(image="synthetic-never-pulled:missing", docker_client=mock_client)
+
+        res = sandbox.execute("print('should not run')", session_id="image_failure_session")
+
+        assert res.success is False
+        assert res.exit_code == -1
+        assert "without pulling it" in res.stderr
+        assert "synthetic image absent" in res.stderr
+        assert res.isolated is False
+        mock_client.containers.run.assert_not_called()
+
+    def test_cleanup_failure_fails_and_does_not_claim_isolation(self) -> None:
+        mock_container = MagicMock()
+        mock_container.wait.return_value = {"StatusCode": 0}
+        mock_container.logs.return_value = b"ok\n"
+        mock_container.remove.side_effect = RuntimeError("synthetic cleanup failure")
+        mock_client = MagicMock()
+        mock_client.containers.run.return_value = mock_container
+        sandbox = DockerSandbox(docker_client=mock_client)
+
+        res = sandbox.execute("print('ok')", session_id="cleanup_failure_session")
+
+        assert res.success is False
+        assert "Container cleanup failed" in res.stderr
+        assert res.isolated is False
+        mock_container.remove.assert_called_once_with(force=True)

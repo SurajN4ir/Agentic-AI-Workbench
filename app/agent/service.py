@@ -46,6 +46,55 @@ class AgentService:
         self.tool_registry = tool_registry or get_tool_registry()
         self.task_router = task_router or TaskRouter()
 
+    @staticmethod
+    async def _load_session_history(
+        db: AsyncSession | None,
+        session_id: str,
+        user: User,
+    ) -> list[dict[str, str]]:
+        """Loads a small, ownership-checked chat history for conversational follow-ups."""
+        if db is None:
+            return []
+        from app.sessions.service import get_session_with_messages
+
+        existing = await get_session_with_messages(
+            db=db,
+            session_id=session_id,
+            user_id=user.id,
+            is_admin=(user.role == "admin"),
+        )
+        if existing is None:
+            return []
+        _, records = existing
+        history: list[dict[str, str]] = []
+        for record in records[-12:]:
+            if record.role not in {"user", "assistant"} or not record.content:
+                continue
+            content = record.content[:6000]
+            if record.role == "assistant" and isinstance(record.tool_results_json, list):
+                generated_specs = []
+                for tool_result in record.tool_results_json:
+                    if not isinstance(tool_result, dict) or tool_result.get("tool_name") != "schematic_gen":
+                        continue
+                    data = tool_result.get("data")
+                    generated_files = data.get("generated_files", []) if isinstance(data, dict) else []
+                    for filename in generated_files:
+                        if not isinstance(filename, str) or not filename.casefold().endswith(".json"):
+                            continue
+                        try:
+                            from app.tools.interface import validate_workspace_path
+
+                            spec_path = validate_workspace_path(filename, session_id, create_parents=False)
+                            spec_text = spec_path.read_text(encoding="utf-8")
+                            if len(spec_text) <= 24000:
+                                generated_specs.append((filename, spec_text))
+                        except (OSError, ValueError, PermissionError):
+                            logger.warning("Skipping unavailable prior diagram spec '%s'", filename)
+                for filename, spec_text in generated_specs:
+                    content += f"\n\nPrior diagram source ({filename}) for a requested follow-up:\n{spec_text}"
+            history.append({"role": record.role, "content": content})
+        return history
+
     async def run(
         self,
         request: AgentRunRequest,
@@ -63,6 +112,7 @@ class AgentService:
                 title=request.prompt[:60],
                 is_admin=(user.role == "admin"),
             )
+        history = await self._load_session_history(db, session_id, user)
 
         builder = AgentGraphBuilder(
             provider=self.provider,
@@ -87,6 +137,7 @@ class AgentService:
             "iteration_count": 0,
             "status": "initialized",
             "messages": [],
+            "history": history,
             "tool_calls": [],
             "tool_results": [],
             "thinking_trace": [],
@@ -135,16 +186,23 @@ class AgentService:
         val_result = citation_validator.validate(raw_response, tool_results)
         model_validation = val_result
         evidence_fallback_used = False
-        if not val_result.is_valid:
-            excerpt = citation_validator.build_retrieved_excerpt(request.prompt, tool_results)
-            if excerpt is None and any(
+        if not val_result.is_valid and final_state.get("status") not in {"failed", "error"}:
+            table_answer = citation_validator.build_tabular_extreme_answer(request.prompt, tool_results)
+            if table_answer:
+                table_validation = citation_validator.validate(table_answer, tool_results)
+                if table_validation.is_valid:
+                    raw_response = table_answer
+                    val_result = table_validation
+                    evidence_fallback_used = True
+            excerpt = None if evidence_fallback_used else citation_validator.build_retrieved_excerpt(request.prompt, tool_results)
+            if not evidence_fallback_used and excerpt is None and any(
                 kw in request.prompt.casefold()
                 for kw in ("summarize", "summary", "key findings", "overview", "highlights")
             ):
                 excerpt = citation_validator.build_retrieved_excerpt(
                     request.prompt, tool_results, minimum_overlap=0.0
                 )
-            if excerpt:
+            if excerpt and not evidence_fallback_used:
                 excerpt_text, excerpt_source = excerpt
                 fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
                 fallback_validation = citation_validator.validate(fallback_response, tool_results)
@@ -152,7 +210,11 @@ class AgentService:
                     raw_response = fallback_response
                     val_result = fallback_validation
                     evidence_fallback_used = True
-        final_response_text = val_result.sanitized_response if not val_result.is_valid else raw_response
+        final_response_text = (
+            raw_response
+            if final_state.get("status") in {"failed", "error"}
+            else val_result.sanitized_response if not val_result.is_valid else raw_response
+        )
 
         citation_details = [
             CitationDetail(
@@ -284,6 +346,7 @@ class AgentService:
                 title=request.prompt[:60],
                 is_admin=(user.role == "admin"),
             )
+        history = await self._load_session_history(db, session_id, user)
 
         yield {
             "event": "status",
@@ -313,6 +376,7 @@ class AgentService:
             "iteration_count": 0,
             "status": "initialized",
             "messages": [],
+            "history": history,
             "tool_calls": [],
             "tool_results": [],
             "thinking_trace": [],
@@ -379,17 +443,24 @@ class AgentService:
                     val_res = CitationValidator().validate(raw_res, all_tool_results)
                     model_validation = val_res
                     evidence_fallback_used = False
-                    if not val_res.is_valid:
+                    if not val_res.is_valid and node_update.get("status") not in {"failed", "error"}:
                         validator = CitationValidator()
-                        excerpt = validator.build_retrieved_excerpt(request.prompt, all_tool_results)
-                        if excerpt is None and any(
+                        table_answer = validator.build_tabular_extreme_answer(request.prompt, all_tool_results)
+                        if table_answer:
+                            table_validation = validator.validate(table_answer, all_tool_results)
+                            if table_validation.is_valid:
+                                raw_res = table_answer
+                                val_res = table_validation
+                                evidence_fallback_used = True
+                        excerpt = None if evidence_fallback_used else validator.build_retrieved_excerpt(request.prompt, all_tool_results)
+                        if not evidence_fallback_used and excerpt is None and any(
                             kw in request.prompt.casefold()
                             for kw in ("summarize", "summary", "key findings", "overview", "highlights")
                         ):
                             excerpt = validator.build_retrieved_excerpt(
                                 request.prompt, all_tool_results, minimum_overlap=0.0
                             )
-                        if excerpt:
+                        if excerpt and not evidence_fallback_used:
                             excerpt_text, excerpt_source = excerpt
                             fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
                             fallback_validation = validator.validate(fallback_response, all_tool_results)
@@ -397,7 +468,11 @@ class AgentService:
                                 raw_res = fallback_response
                                 val_res = fallback_validation
                                 evidence_fallback_used = True
-                    final_text = val_res.sanitized_response if not val_res.is_valid else raw_res
+                    final_text = (
+                        raw_res
+                        if node_update.get("status") in {"failed", "error"}
+                        else val_res.sanitized_response if not val_res.is_valid else raw_res
+                    )
                     stream_details = [
                         {
                             "citation_text": d.citation_text,

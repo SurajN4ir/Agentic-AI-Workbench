@@ -8,6 +8,64 @@ without weakening rejection of fabricated numbers or fabricated sources.
 from app.agent.citation_validator import CitationValidator
 
 
+def test_tabular_extreme_fallback_requires_exact_retrieved_row_and_cites_source():
+    validator = CitationValidator()
+    tool_results = [
+        {
+            "tool_name": "spreadsheet",
+            "status": "success",
+            "data": [
+                {"timestamp": "2026-12-08T08:10:00", "pressure_psi": 135.1},
+                {"timestamp": "2026-12-08T08:15:00", "pressure_psi": 145.2},
+            ],
+        },
+        {
+            "tool_name": "rag_search",
+            "status": "success",
+            "data": {
+                "results": [{
+                    "source": "northstar_synthetic_telemetry.csv",
+                    "section": "TABLE",
+                    "content": (
+                        "| timestamp | pressure_psi |\n| --- | --- |\n"
+                        "| 2026-12-08T08:10:00 | 135.1 |\n"
+                        "| 2026-12-08T08:15:00 | 145.2 |"
+                    ),
+                }]
+            },
+        },
+    ]
+
+    answer = validator.build_tabular_extreme_answer(
+        "What was the maximum pressure_psi and its timestamp?", tool_results
+    )
+    assert answer == (
+        "The maximum pressure_psi was 145.2 at 2026-12-08T08:15:00 "
+        "[Source: northstar_synthetic_telemetry.csv]."
+    )
+    validation = validator.validate(answer, tool_results)
+    assert validation.is_valid
+    assert validation.details[0].chunk_content is not None
+    assert "2026-12-08T08:15:00 | 145.2" in validation.details[0].chunk_content
+
+
+def test_tabular_extreme_fallback_requires_matching_row_in_retrieved_evidence():
+    validator = CitationValidator()
+    tool_results = [
+        {"tool_name": "spreadsheet", "status": "success", "data": [
+            {"timestamp": "2026-12-08T08:15:00", "pressure_psi": 145.2},
+        ]},
+        {"tool_name": "rag_search", "status": "success", "data": {"results": [{
+            "source": "northstar_synthetic_telemetry.csv",
+            "content": "| timestamp | pressure_psi |\n| --- | --- |\n| 2026-12-08T08:10:00 | 135.1 |",
+        }]}},
+    ]
+
+    assert validator.build_tabular_extreme_answer(
+        "What was the maximum pressure_psi?", tool_results
+    ) is None
+
+
 def test_multi_source_and_math_eval_grounding():
     validator = CitationValidator()
     tool_results = [

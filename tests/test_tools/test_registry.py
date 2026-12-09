@@ -35,6 +35,26 @@ class TestToolRegistry:
         assert "code_sandbox" in analyst_tools
 
     @pytest.mark.asyncio
+    async def test_rag_search_keeps_minimum_evidence_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.knowledge.service import KnowledgeService
+
+        observed: list[tuple[int, str]] = []
+
+        async def fake_search(self, *, db, query, top_k, collection_id, user_id=None, min_similarity=0.35):
+            observed.append((top_k, query))
+            return []
+
+        monkeypatch.setattr(KnowledgeService, "search", fake_search)
+        result = await ToolRegistry()._execute_rag_search(
+            {"query": "NS-P101", "top_k": 1},
+            session_id="synthetic-rag-context",
+            db=object(),  # type: ignore[arg-type]
+        )
+
+        assert observed == [(3, "NS-P101")]
+        assert result.status == ToolStatus.SUCCESS
+
+    @pytest.mark.asyncio
     async def test_rbac_denies_unauthorized_tool_execution(
         self,
         registry: ToolRegistry,

@@ -123,7 +123,7 @@ export const TelemetryAnalyzer: React.FC<TelemetryAnalyzerProps> = ({ onSendToAI
         `- ${c.name}: min=${c.min.toFixed(2)}, mean=${c.mean.toFixed(2)}, max=${c.max.toFixed(2)}, std=${c.std.toFixed(2)}`
     )
     onSendToAI(
-      `Analyze the telemetry dataset '${table.filename}' (${table.rows.length} samples) and summarize any anomalies or operational risks:\n${summaryLines.join('\n')}`
+      `Analyze the already-computed telemetry summary for '${table.filename}' (${table.rows.length} samples). Use only the supplied values; do not recalculate them or call code_sandbox. Describe the peaks as observations. If you need an operating limit to judge risk, search the Knowledge Hub using a non-empty query with the dataset and property; if no limit is retrieved, state that risk cannot be classified.\n${summaryLines.join('\n')}`
     )
   }
 

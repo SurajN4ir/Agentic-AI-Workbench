@@ -41,6 +41,25 @@ def test_parse_raw_json_without_fences():
     assert calls[0]["function"]["arguments"]["expression"] == "2 + 2"
 
 
+def test_parse_local_model_tool_json_missing_one_terminal_object_brace():
+    """Repairs the single outer brace omitted by local models, then dispatches normally."""
+    content = (
+        '{"name":"schematic_gen","parameters":{"spec":'
+        '{"title":"Architecture","diagram_type":"flowchart",'
+        '"nodes":"[{\\"id\\":\\"browser\\",\\"label\\":\\"Browser\\"}]",'
+        '"connections":"[]"}}'
+    )  # Intentionally missing only the final outer object brace.
+    calls = parse_json_tool_calls(content, AVAILABLE_TOOLS | {"schematic_gen"})
+    assert len(calls) == 1
+    assert calls[0]["function"]["name"] == "schematic_gen"
+    assert calls[0]["function"]["arguments"]["spec"]["title"] == "Architecture"
+
+
+def test_parser_does_not_repair_unclosed_string_or_multiple_missing_braces():
+    assert parse_json_tool_calls('{"name":"rag_search","arguments":{"query":"unfinished}', AVAILABLE_TOOLS) == []
+    assert parse_json_tool_calls('{"name":"rag_search","arguments":{"query":"safe"', AVAILABLE_TOOLS) == []
+
+
 def test_parse_alternative_keys():
     """Tests alternative keys like tool/parameters and args."""
     content = """```json

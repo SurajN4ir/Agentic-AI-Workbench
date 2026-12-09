@@ -300,3 +300,58 @@ async def test_agent_service_uses_verified_excerpt_when_model_citation_fails(tes
     assert "78.5 degrees Celsius" in response.response
     assert "invented_manual.pdf" not in response.response
 
+
+@pytest.mark.asyncio
+async def test_failed_agent_run_does_not_replace_error_with_retrieved_excerpt(test_user: User):
+    from app.routing.schemas import RouteDecision
+
+    class StubGraph:
+        async def ainvoke(self, state, config=None):
+            return {
+                **state,
+                "status": "failed",
+                "model_tag": "test-model",
+                "route_decision": RouteDecision(
+                    role="reasoning",
+                    confidence=1.0,
+                    method="keyword",
+                    reasoning="unit test",
+                ).model_dump(),
+                "final_response": "I couldn't answer because code_sandbox failed: pandas is unavailable.",
+                "tool_results": [
+                    {
+                        "tool_name": "rag_search",
+                        "status": "success",
+                        "output": "[Source 1: northstar.csv] pressure_psi max 145.2 PSI",
+                        "data": {
+                            "results": [{
+                                "source": "northstar.csv",
+                                "content": "pressure_psi max 145.2 PSI",
+                                "citation": "[Source 1: northstar.csv]",
+                            }],
+                            "count": 1,
+                        },
+                    },
+                    {
+                        "tool_name": "code_sandbox",
+                        "status": "error",
+                        "error": "pandas is unavailable",
+                    },
+                ],
+                "artifacts": [],
+            }
+
+    service = AgentService(provider=MockDirectProvider())
+    with patch("app.agent.service.AgentGraphBuilder.build", return_value=StubGraph()):
+        response = await service.run(
+            AgentRunRequest(prompt="Summarize telemetry and analyze operational risk."),
+            user=test_user,
+        )
+
+    assert response.status == "failed"
+    assert "code_sandbox failed" in response.response
+    assert "Retrieved verbatim excerpt" not in response.response
+    assert response.evidence_fallback_used is False
+    assert response.citations_verified is False
+    assert response.verified_citations == []
+

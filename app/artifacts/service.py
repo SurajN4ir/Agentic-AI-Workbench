@@ -23,6 +23,8 @@ MIME_MAP = {
     ".txt": "text/plain",
     ".md": "text/markdown",
     ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".mmd": "text/plain",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",

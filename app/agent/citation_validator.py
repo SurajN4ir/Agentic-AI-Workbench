@@ -421,6 +421,77 @@ class CitationValidator:
         _, _, sentence, source = max(candidates, key=lambda item: (item[0], item[1]))
         return sentence, source
 
+    def build_tabular_extreme_answer(
+        self,
+        question: str,
+        tool_results: list[dict[str, Any]],
+    ) -> str | None:
+        """Derive a requested table maximum/minimum only from matched rows and RAG evidence.
+
+        Local models sometimes fail to synthesize a result even when the spreadsheet and
+        Knowledge Hub tools both returned it. This conservative fallback supports explicit
+        extrema over a named numeric column and cites only a retrieved chunk containing
+        every value from the selected row.
+        """
+        normalized_question = question.casefold()
+        want_max = bool(re.search(r"\b(max(?:imum)?|highest|peak)\b", normalized_question))
+        want_min = bool(re.search(r"\b(min(?:imum)?|lowest)\b", normalized_question))
+        if want_max == want_min:
+            return None
+
+        rag_chunks = self.extract_evidence_chunks(tool_results)
+        if not rag_chunks:
+            return None
+
+        for result in tool_results:
+            if (result.get("tool_name") or result.get("tool")) != "spreadsheet" or result.get("status") != "success":
+                continue
+            rows = result.get("data")
+            if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+                continue
+
+            columns = [
+                str(key)
+                for key in rows[0]
+                if isinstance(rows[0].get(key), int | float)
+                and not isinstance(rows[0].get(key), bool)
+            ]
+            requested = [
+                column for column in columns
+                if re.search(rf"(?<![\w]){re.escape(column.casefold())}(?![\w])", normalized_question)
+            ]
+            if len(requested) != 1:
+                continue
+            column = requested[0]
+
+            numeric_rows: list[tuple[float, dict[str, Any]]] = []
+            for row in rows:
+                try:
+                    numeric_rows.append((float(row[column]), row))
+                except (TypeError, ValueError):
+                    continue
+            if not numeric_rows:
+                continue
+            extreme, chosen_row = (max if want_max else min)(numeric_rows, key=lambda item: item[0])
+            value = chosen_row[column]
+            timestamp_key = next(
+                (str(key) for key in chosen_row if re.search(r"time|date", str(key), re.IGNORECASE)),
+                None,
+            )
+
+            row_values = [str(cell).strip().casefold() for cell in chosen_row.values() if cell is not None]
+            row_text = "| " + " | ".join(row_values) + " |"
+            for chunk in rag_chunks:
+                evidence_text = " ".join(chunk.content.casefold().split())
+                if row_text not in evidence_text:
+                    continue
+                timestamp_clause = f" at {chosen_row[timestamp_key]}" if timestamp_key else ""
+                direction = "maximum" if want_max else "minimum"
+                answer = f"The {direction} {column} was {value}{timestamp_clause} [Source: {chunk.source}]."
+                if self.validate(answer, tool_results).is_valid:
+                    return answer
+        return None
+
     def detect_conflicting_evidence(self, chunks: list[EvidenceChunk]) -> list[str]:
         """Detects whether multiple chunks for the same source and section contain divergent numeric telemetry."""
         conflicts: list[str] = []
@@ -611,7 +682,19 @@ class CitationValidator:
 
                 # 4. Numerical & unit-aware claim grounding check
                 target_chunks = [c for c in matching_chunks if (page_num is None or c.page == page_num or c.page is None)]
-                target_best_chunk = target_chunks[0] if target_chunks else best_chunk
+                claim_tokens = self._claim_tokens(claim_text)
+                target_best_chunk = (
+                    max(
+                        target_chunks,
+                        key=lambda chunk: (
+                            len(sent_numbers & chunk.numbers),
+                            len(claim_tokens & self._claim_tokens(chunk.content)),
+                            chunk.similarity,
+                        ),
+                    )
+                    if target_chunks
+                    else best_chunk
+                )
                 combined_chunks = sent_cited_chunks if len(matches) > 1 and sent_cited_chunks else target_chunks
                 gt_numbers: set[str] = (
                     set().union(*(c.numbers for c in combined_chunks)) if combined_chunks else set()

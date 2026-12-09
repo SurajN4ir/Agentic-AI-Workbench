@@ -82,18 +82,18 @@ class ToolRegistry:
         self.register(
             ToolDefinition(
                 name="code_sandbox",
-                description="Isolated Docker container sandbox for untrusted Python data analysis and computations.",
+                description="Isolated Docker container sandbox for untrusted Python code execution. The configured python:3.11-slim image has Python's standard library only; third-party packages such as numpy, pandas, scipy, sympy, openpyxl, and matplotlib are not guaranteed.",
                 schema={
                     "type": "function",
                     "function": {
                         "name": "code_sandbox",
-                        "description": "Execute untrusted Python code inside the configured Docker container with numpy, pandas, scipy, sympy, openpyxl, and matplotlib.",
+                        "description": "Execute untrusted Python code inside the configured Docker container. Assume only the Python standard library is installed unless the configured image has been separately provisioned and verified.",
                         "parameters": {
                             "type": "object",
                             "properties": {
                                 "code": {
                                     "type": "string",
-                                    "description": "Complete Python script to execute. Write to stdout for tabular or text results, or save output files directly into the workspace.",
+                                    "description": "Complete Python script to execute using standard-library modules only unless optional packages are known to be installed in the configured image. Write to stdout for text results, or save output files directly into the workspace.",
                                 },
                                 "timeout_s": {
                                     "type": "integer",
@@ -128,7 +128,9 @@ class ToolRegistry:
                                 },
                                 "top_k": {
                                     "type": "integer",
-                                    "description": "Number of most relevant text chunks to retrieve (default: 4).",
+                                    "minimum": 1,
+                                    "maximum": 8,
+                                    "description": "Maximum number of relevant chunks to retrieve (default: 5; evidence searches return at least 3 chunks when available).",
                                 },
                                 "collection_id": {
                                     "type": "string",
@@ -314,6 +316,82 @@ class ToolRegistry:
             )
         )
 
+        # 8. Structured, escaped engineering and software diagrams.
+        diagram_properties = {
+            "title": {"type": "string", "minLength": 1, "maxLength": 180},
+            "diagram_type": {
+                "type": "string",
+                "enum": [
+                    "engineering", "equipment", "system_architecture", "software_architecture",
+                    "flowchart", "process_workflow", "electrical_conceptual", "data_pipeline",
+                    "entity_relationship", "agent_workflow", "network_topology", "uml",
+                ],
+            },
+            "nodes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 60,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"},
+                        "label": {"type": "string", "minLength": 1, "maxLength": 240},
+                        "kind": {"type": "string", "maxLength": 48},
+                    },
+                    "required": ["id", "label"],
+                    "additionalProperties": False,
+                },
+            },
+            "connections": {
+                "type": "array",
+                "maxItems": 120,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "source": {"type": "string"},
+                        "target": {"type": "string"},
+                        "label": {"type": "string", "maxLength": 120},
+                    },
+                    "required": ["source", "target"],
+                    "additionalProperties": False,
+                },
+            },
+            "classification": {"type": "string", "enum": ["conceptual", "source_verified"]},
+            "evidence": {
+                "type": "array",
+                "maxItems": 30,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "source": {"type": "string", "maxLength": 240},
+                        "excerpt": {"type": "string", "maxLength": 1000},
+                    },
+                    "required": ["source", "excerpt"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        self.register(
+            ToolDefinition(
+                name="schematic_gen",
+                description="Create a general structured diagram. Always mark it conceptual unless every listed source excerpt is taken verbatim from a successful Knowledge Hub search.",
+                schema={
+                    "type": "function",
+                    "function": {
+                        "name": "schematic_gen",
+                        "description": "Render a validated structured diagram as sanitized SVG preview, Mermaid source, and preserved JSON spec. Use source_verified only with verbatim retrieved excerpts. Diagrams are conceptual and not engineering-certified.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"spec": {"type": "object", "properties": diagram_properties, "required": ["title", "diagram_type", "nodes"], "additionalProperties": False}},
+                            "required": ["spec"],
+                        },
+                    },
+                },
+                required_roles={"admin", "developer", "analyst", "user"},
+                handler=self._execute_schematic_gen,
+            )
+        )
+
 
 
     def register(self, tool_def: ToolDefinition) -> None:
@@ -354,7 +432,11 @@ class ToolRegistry:
         query = str(input_data.get("query", "")).strip()
         if not query:
             return ToolResult(status=ToolStatus.ERROR, error="Search query cannot be empty.")
-        top_k = int(input_data.get("top_k", 5))
+        requested_top_k = int(input_data.get("top_k", 5))
+        # A single heading often ranks above the paragraph/table that contains
+        # the answer. Keep enough context for grounded synthesis even when a
+        # small model asks for only one result.
+        top_k = max(3, min(requested_top_k, 8))
         raw_col = input_data.get("collection_id")
         collection_id = str(raw_col).strip() if raw_col else None
         owner_user_id = input_data.get("_owner_user_id")
@@ -505,6 +587,44 @@ class ToolRegistry:
         except Exception as exc:
             logger.exception("Deliverable generation failed: %s", exc)
             return ToolResult(status=ToolStatus.ERROR, error=f"Document generation failed: {exc}")
+
+    def _execute_schematic_gen(self, input_data: dict[str, Any], session_id: str) -> ToolResult:
+        from pydantic import ValidationError
+
+        from app.diagrams.models import DiagramSpec
+        from app.diagrams.renderer import DiagramGenerator
+
+        raw_spec = input_data.get("spec")
+        if not isinstance(raw_spec, dict):
+            return ToolResult(status=ToolStatus.ERROR, error="A structured diagram 'spec' object is required.")
+        try:
+            spec = DiagramSpec.model_validate(raw_spec)
+        except ValidationError as exc:
+            return ToolResult(status=ToolStatus.ERROR, error=f"Invalid diagram specification: {exc}")
+        try:
+            files = DiagramGenerator.generate(spec, session_id)
+        except Exception as exc:
+            logger.exception("Diagram generation failed")
+            return ToolResult(status=ToolStatus.ERROR, error=f"Diagram generation failed safely: {exc}")
+
+        names = [path.name for path in files.values()]
+        status_text = "source-verified" if spec.classification == "source_verified" else "conceptual"
+        return ToolResult(
+            status=ToolStatus.SUCCESS,
+            output=(
+                f"Created {status_text} {spec.diagram_type.replace('_', ' ')} diagram '{spec.title}'. "
+                f"Files: {', '.join(names)}. Diagram output is not engineering-certified."
+            ),
+            data={
+                "generated_files": names,
+                "classification": spec.classification,
+                "diagram_type": spec.diagram_type,
+                "title": spec.title,
+                "node_count": len(spec.nodes),
+                "connection_count": len(spec.connections),
+                "evidence_sources": sorted({item.source for item in spec.evidence}),
+            },
+        )
 
     def _execute_spreadsheet(self, input_data: dict[str, Any], session_id: str) -> ToolResult:
         from app.tools.spreadsheet import execute_spreadsheet

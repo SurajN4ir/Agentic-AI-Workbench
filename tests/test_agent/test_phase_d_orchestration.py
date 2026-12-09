@@ -73,3 +73,61 @@ async def test_phase_d_plan_propagation_and_bounded_citation_correction():
     assert "112.5" in synth_out["final_response"]
     assert "[Source: motor_gauge.png]" in synth_out["final_response"]
     provider.chat.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_repeated_invalid_tool_arguments_stop_even_when_other_tool_succeeds():
+    builder = AgentGraphBuilder(
+        provider=MagicMock(),
+        tool_registry=ToolRegistry(),
+        task_router=TaskRouter(),
+    )
+    state = {
+        "tool_calls": [{"function": {"name": "code_sandbox", "arguments": {}}}],
+        "tool_results": [
+            {
+                "tool_name": "code_sandbox",
+                "status": "error",
+                "error": "'code' parameter is required",
+                "metadata": {"validation_failed": True},
+            },
+            {"tool_name": "spreadsheet", "status": "success", "output": "summary stats"},
+            {
+                "tool_name": "code_sandbox",
+                "status": "error",
+                "error": "'code' parameter is required",
+                "metadata": {"validation_failed": True},
+            },
+        ],
+        "iteration_count": 3,
+        "max_iterations": 8,
+    }
+
+    assert builder.should_continue(state) == "synthesize_node"
+    outcome = await builder.synthesize_node(state)
+    assert outcome["status"] == "failed"
+    assert "code_sandbox" in outcome["final_response"]
+    assert "No deliverable was created" in outcome["final_response"]
+
+
+@pytest.mark.asyncio
+async def test_empty_synthesis_with_tool_error_is_failed_not_successful():
+    builder = AgentGraphBuilder(
+        provider=MagicMock(),
+        tool_registry=ToolRegistry(),
+        task_router=TaskRouter(),
+    )
+
+    outcome = await builder.synthesize_node(
+        {
+            "final_response": "",
+            "tool_results": [
+                {"tool_name": "spreadsheet", "status": "success", "output": "computed stats"},
+                {"tool_name": "code_sandbox", "status": "error", "error": "pandas missing"},
+            ],
+        }
+    )
+
+    assert outcome["status"] == "failed"
+    assert "code_sandbox" in outcome["final_response"]
+    assert "pandas missing" in outcome["final_response"]
