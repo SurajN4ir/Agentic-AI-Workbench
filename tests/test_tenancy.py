@@ -5,6 +5,7 @@ import pytest
 import pytest_asyncio
 from app.identity.models import User
 from app.identity.service import hash_password
+
 from tests.conftest import auth_headers
 
 
