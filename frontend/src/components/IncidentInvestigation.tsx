@@ -1,0 +1,294 @@
+import React, { useEffect, useState } from 'react'
+import { api } from '../api/client'
+import type { IndustrialAssetItem } from './AssetRegistry'
+import { AlertCircle, CheckCircle2, FileSearch, Play, ShieldCheck, Sparkles } from 'lucide-react'
+
+interface SearchHit {
+  filename: string
+  page_number: number | null
+  content: string
+  similarity: number
+}
+
+interface InvestigationResult {
+  assetCode: string
+  symptom: string
+  evidenceHits: SearchHit[]
+  analysis: string
+  citationsVerified: boolean | null
+  modelUsed: string
+  durationMs: number
+  steps: Array<{ label: string; status: 'done' | 'warn'; detail: string }>
+}
+
+interface IncidentInvestigationProps {
+  initialAsset?: IndustrialAssetItem | null
+  onSubmitApproval: (target: string, action: string, evidence: string) => void
+  onOpenWorkbench: (prompt: string) => void
+}
+
+export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
+  initialAsset,
+  onSubmitApproval,
+  onOpenWorkbench,
+}) => {
+  const [assets, setAssets] = useState<IndustrialAssetItem[]>([])
+  const [assetCode, setAssetCode] = useState(initialAsset?.asset_code || 'TG-8500')
+  const [symptom, setSymptom] = useState(
+    initialAsset
+      ? `Investigate ${initialAsset.name} (${initialAsset.asset_code}): temp=${initialAsset.temperature_c ?? 'N/A'}°C, vibration=${initialAsset.vibration_mms ?? 'N/A'} mm/s, pressure=${initialAsset.pressure_psi ?? 'N/A'} psi.`
+      : 'Bearing temperature rising to 94.5 deg C and vibration at 8.2 mm/s RMS under load.'
+  )
+  const [running, setRunning] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<InvestigationResult | null>(null)
+
+  useEffect(() => {
+    const token = api.getToken()
+    fetch('/api/v1/assets', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => {
+        if (Array.isArray(rows)) setAssets(rows)
+      })
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (initialAsset) {
+      setAssetCode(initialAsset.asset_code)
+      setSymptom(
+        `Investigate ${initialAsset.name} (${initialAsset.asset_code}): temp=${initialAsset.temperature_c ?? 'N/A'}°C, vibration=${initialAsset.vibration_mms ?? 'N/A'} mm/s, pressure=${initialAsset.pressure_psi ?? 'N/A'} psi.`
+      )
+    }
+  }, [initialAsset])
+
+  const runInvestigation = async () => {
+    if (!symptom.trim()) return
+    setRunning(true)
+    setError(null)
+    const t0 = performance.now()
+    const steps: InvestigationResult['steps'] = []
+
+    try {
+      const token = api.getToken()
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      }
+
+      // 1. Hybrid RAG retrieval
+      const searchRes = await fetch('/api/v1/knowledge/search', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ query: `${assetCode} ${symptom}`, top_k: 4 }),
+      })
+      const searchData = searchRes.ok ? await searchRes.json() : { results: [] }
+      const hits: SearchHit[] = Array.isArray(searchData.results) ? searchData.results : []
+      steps.push({
+        label: '1. Hybrid RAG Retrieval',
+        status: hits.length > 0 ? 'done' : 'warn',
+        detail: `Retrieved ${hits.length} evidence chunk(s) from Knowledge Hub.`,
+      })
+
+      // 2. Bounded Agent Root-Cause Analysis
+      const agentPrompt =
+        `Perform a structured root-cause incident investigation for asset '${assetCode}'.\n` +
+        `Observed symptom: ${symptom}\n` +
+        `Use Knowledge Hub search to verify operating limits and cite exact sources. ` +
+        `Provide: (1) Ranked Root-Cause Hypotheses, (2) Threshold Comparison, (3) Recommended Corrective Action.`;
+
+      const agentRes = await fetch('/api/v1/agent/run', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          prompt: agentPrompt,
+          session_id: `inv_${Date.now().toString(36)}`,
+          role_override: 'reasoning',
+        }),
+      })
+      const agentData = await agentRes.json()
+      if (!agentRes.ok) throw new Error(agentData.detail || `Agent error (${agentRes.status})`)
+
+      steps.push({
+        label: '2. LangGraph Agent Synthesis',
+        status: 'done',
+        detail: `Model: ${agentData.model_used || 'local'} · Tool calls: ${agentData.tool_calls_count ?? 0}`,
+      })
+      steps.push({
+        label: '3. Unit-Aware Citation Guard',
+        status: agentData.citations_verified ? 'done' : 'warn',
+        detail:
+          agentData.citations_verified === true
+            ? 'All cited values and sources verified.'
+            : 'Some claims flagged or ungrounded; review evidence carefully.',
+      })
+
+      setResult({
+        assetCode,
+        symptom,
+        evidenceHits: hits,
+        analysis: agentData.response || '',
+        citationsVerified: agentData.citations_verified ?? null,
+        modelUsed: agentData.model_used || 'local',
+        durationMs: Math.round(performance.now() - t0),
+        steps,
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Investigation failed')
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto bg-[#181818] p-4 sm:p-6">
+      <div className="mx-auto max-w-6xl space-y-6">
+        <div>
+          <h2 className="text-xl font-semibold text-white flex items-center gap-2">
+            <FileSearch className="h-5 w-5 text-cyan-400" />
+            AI Incident Investigation
+          </h2>
+          <p className="mt-1 text-xs text-neutral-400">
+            Execute a real multi-step root-cause analysis combining Hybrid RAG evidence retrieval, bounded LangGraph reasoning, and citation verification.
+          </p>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-300">
+            {error}
+          </div>
+        )}
+
+        <div className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div>
+              <label className="block text-[11px] font-medium text-neutral-400 mb-1">Target Asset Code</label>
+              <input
+                list="registered-assets-list"
+                value={assetCode}
+                onChange={(e) => setAssetCode(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs font-mono text-white"
+              />
+              <datalist id="registered-assets-list">
+                {assets.map((a) => (
+                  <option key={a.id} value={a.asset_code}>{a.name}</option>
+                ))}
+              </datalist>
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-medium text-neutral-400 mb-1">Observed Anomaly / Symptom</label>
+              <input
+                value={symptom}
+                onChange={(e) => setSymptom(e.target.value)}
+                className="w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs text-white"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              onClick={() => void runInvestigation()}
+              disabled={running || !symptom.trim()}
+              className="inline-flex items-center gap-2 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+            >
+              <Play className="h-3.5 w-3.5" />
+              {running ? 'Running Investigation...' : 'Execute Root-Cause Investigation'}
+            </button>
+          </div>
+        </div>
+
+        {result && (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="space-y-4 lg:col-span-2">
+              <div className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
+                    <Sparkles className="h-4 w-4 text-cyan-400" />
+                    Root-Cause Synthesis ({result.assetCode})
+                  </h3>
+                  <div className="flex items-center gap-2 font-mono text-[10px]">
+                    <span className="rounded bg-black/40 border border-white/10 px-2 py-0.5 text-neutral-300">
+                      {result.modelUsed} · {result.durationMs} ms
+                    </span>
+                    <span
+                      className={`rounded px-2 py-0.5 ${
+                        result.citationsVerified
+                          ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-800/60'
+                          : 'bg-amber-950/60 text-amber-300 border border-amber-800/60'
+                      }`}
+                    >
+                      {result.citationsVerified ? 'CITATIONS VERIFIED' : 'REVIEW EVIDENCE'}
+                    </span>
+                  </div>
+                </div>
+                <div className="whitespace-pre-wrap text-xs leading-relaxed text-neutral-200 rounded-xl border border-white/5 bg-black/25 p-4">
+                  {result.analysis}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() =>
+                      onSubmitApproval(
+                        result.assetCode,
+                        `Incident corrective action for ${result.assetCode}`,
+                        result.analysis.slice(0, 1200)
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-600/50 bg-amber-950/40 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" /> Submit for HITL Approval
+                  </button>
+                  <button
+                    onClick={() => onOpenWorkbench(`Follow up on ${result.assetCode} investigation: ${result.symptom}`)}
+                    className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-neutral-300 hover:bg-white/5"
+                  >
+                    Continue in Chat Workbench
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                  Execution Timeline
+                </h3>
+                <div className="space-y-2.5">
+                  {result.steps.map((s) => (
+                    <div key={s.label} className="rounded-xl border border-white/5 bg-black/25 p-2.5 text-xs">
+                      <div className="flex items-center gap-1.5 font-semibold text-white">
+                        {s.status === 'done' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <AlertCircle className="h-3.5 w-3.5 text-amber-400" />
+                        )}
+                        {s.label}
+                      </div>
+                      <p className="mt-1 text-[11px] text-neutral-400">{s.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
+                  Retrieved Manual Evidence ({result.evidenceHits.length})
+                </h3>
+                {result.evidenceHits.length === 0 ? (
+                  <p className="text-xs text-neutral-500">No matching chunks found in Knowledge Hub.</p>
+                ) : (
+                  result.evidenceHits.map((hit, idx) => (
+                    <div key={idx} className="rounded-xl border border-white/5 bg-black/25 p-2.5 text-[11px]">
+                      <div className="font-mono text-cyan-300 truncate">
+                        {hit.filename} {hit.page_number ? `· p.${hit.page_number}` : ''}
+                      </div>
+                      <p className="mt-1 line-clamp-3 text-neutral-400">{hit.content}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

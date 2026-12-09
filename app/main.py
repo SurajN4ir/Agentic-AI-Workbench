@@ -29,6 +29,7 @@ from slowapi.util import get_remote_address
 from app.agent.router import router as agent_router
 from app.approvals.router import router as approvals_router
 from app.artifacts.router import router as artifacts_router
+from app.assets.router import router as assets_router
 from app.audit.router import router as audit_router
 from app.benchmarks.router import router as benchmarks_router
 from app.config import get_settings
@@ -151,6 +152,7 @@ def create_app() -> FastAPI:
     app.include_router(audit_router, prefix="/api/v1")
     app.include_router(sessions_router, prefix="/api/v1")
     app.include_router(approvals_router, prefix="/api/v1")
+    app.include_router(assets_router, prefix="/api/v1")
 
 
 

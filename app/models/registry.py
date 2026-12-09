@@ -190,6 +190,30 @@ def get_model_options() -> list[ModelOption]:
     return [ModelOption(**opt) for opt in raw_options if isinstance(opt, dict)]
 
 
+VALID_MODEL_ROLES = ("reasoning", "coding", "vision", "ocr", "embedding")
+
+
+def update_role_model(role: str, model_tag: str) -> dict[str, Any]:
+    """Updates the assigned model tag for a role and persists to models_config.json."""
+    if role not in VALID_MODEL_ROLES:
+        raise ValueError(f"Unsupported role '{role}'. Must be one of {VALID_MODEL_ROLES}.")
+    clean_tag = model_tag.strip()
+    if not clean_tag:
+        raise ValueError("model_tag cannot be empty.")
+
+    cfg = load_models_config()
+    models = cfg.setdefault("models", {})
+    existing = dict(models.get(role, DEFAULT_MODELS.get(role, DEFAULT_MODELS["reasoning"])))
+    existing["tag"] = clean_tag
+    existing["label"] = f"{role.capitalize()} ({clean_tag})"
+    if role in ("vision", "ocr"):
+        existing["supports_vision"] = model_supports_vision(clean_tag)
+    models[role] = existing
+
+    CONFIG_FILE_PATH.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return cfg
+
+
 @lru_cache(maxsize=1)
 def get_default_provider() -> BaseModelProvider:
     """Returns the default configured model provider instance (OllamaProvider)."""

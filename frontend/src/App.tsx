@@ -28,6 +28,10 @@ import {
   ShieldCheck,
   Lock,
   BarChart3,
+  Activity,
+  FileSearch,
+  GitBranch,
+  Wrench,
 } from 'lucide-react'
 import { BenchmarkDashboard } from './components/BenchmarkDashboard'
 import { KnowledgeHub } from './components/KnowledgeHub'
@@ -36,6 +40,12 @@ import { IntegrationConsole } from './components/IntegrationConsole'
 import { OperationsOverview } from './components/OperationsOverview'
 import { TelemetryAnalyzer } from './components/TelemetryAnalyzer'
 import { ApprovalsConsole } from './components/ApprovalsConsole'
+import { ModelManager } from './components/ModelManager'
+import { VisionStudio } from './components/VisionStudio'
+import { ObservabilityConsole } from './components/ObservabilityConsole'
+import { AssetRegistry, type IndustrialAssetItem } from './components/AssetRegistry'
+import { IncidentInvestigation } from './components/IncidentInvestigation'
+import { PipelineInspector } from './components/PipelineInspector'
 
 type ChatMessage = {
   id: string
@@ -67,7 +77,23 @@ export const App: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false)
 
   // Active application area.
-  const [activeTab, setActiveTab] = useState<'overview' | 'workbench' | 'knowledge' | 'telemetry' | 'sandbox' | 'approvals' | 'benchmarks' | 'integrations'>('workbench')
+  const [activeTab, setActiveTab] = useState<
+    | 'overview'
+    | 'workbench'
+    | 'knowledge'
+    | 'telemetry'
+    | 'vision'
+    | 'assets'
+    | 'investigation'
+    | 'pipeline'
+    | 'sandbox'
+    | 'models'
+    | 'approvals'
+    | 'benchmarks'
+    | 'observability'
+    | 'integrations'
+  >('workbench')
+  const [selectedAssetForInvestigation, setSelectedAssetForInvestigation] = useState<IndustrialAssetItem | null>(null)
 
   // Approval submission modal state
   const [showApprovalModal, setShowApprovalModal] = useState(false)
@@ -97,6 +123,8 @@ export const App: React.FC = () => {
     chunkId?: string | null
   } | null>(null)
   const [sessionArtifacts, setSessionArtifacts] = useState<ArtifactInfo[]>([])
+  const [svgPreviewUrl, setSvgPreviewUrl] = useState<string | null>(null)
+  const svgPreviewArtifact = sessionArtifacts.find((artifact) => artifact.filename.toLowerCase().endsWith('.svg'))
   const [currentSessionId, setCurrentSessionId] = useState<string>(createSessionId)
   const [conversations, setConversations] = useState<ChatConversation[]>([])
   const currentConversation = conversations.find((conversation) => conversation.id === currentSessionId) ?? {
@@ -104,6 +132,27 @@ export const App: React.FC = () => {
     title: 'New chat',
     messages: [],
   }
+
+  useEffect(() => {
+    let objectUrl: string | null = null
+    let cancelled = false
+    setSvgPreviewUrl(null)
+    if (svgPreviewArtifact) {
+      void api.downloadArtifact(svgPreviewArtifact.session_id, svgPreviewArtifact.filename)
+        .then((blob) => {
+          if (cancelled) return
+          objectUrl = URL.createObjectURL(blob)
+          setSvgPreviewUrl(objectUrl)
+        })
+        .catch(() => {
+          if (!cancelled) setSvgPreviewUrl(null)
+        })
+    }
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [svgPreviewArtifact?.filename, svgPreviewArtifact?.session_id])
 
   // Docker Sandbox State
   const [sandboxCode, setSandboxCode] = useState([
@@ -764,30 +813,48 @@ export const App: React.FC = () => {
               <span className="hidden md:inline">New chat</span>
             </button>
 
-            <div className="space-y-1">
-              <button onClick={() => setActiveTab('overview')} aria-label="Operations Center" title="Operations Center" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'overview' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
+            <div className="space-y-1 overflow-y-auto pr-1">
+              <button onClick={() => setActiveTab('overview')} aria-label="Operations Center" title="Operations Center" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'overview' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Operations Center</span>
               </button>
-              <button onClick={() => setActiveTab('workbench')} aria-label="Chat" title="Chat" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'workbench' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+              <button onClick={() => setActiveTab('workbench')} aria-label="Chat" title="Chat" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'workbench' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <MessageSquare className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Chat</span>
               </button>
-              <button onClick={() => setActiveTab('knowledge')} aria-label="Knowledge Hub" title="Knowledge Hub" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'knowledge' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+              <button onClick={() => setActiveTab('knowledge')} aria-label="Knowledge Hub" title="Knowledge Hub" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'knowledge' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <BookOpen className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Knowledge Hub</span>
               </button>
-              <button onClick={() => setActiveTab('telemetry')} aria-label="Data and Telemetry" title="Data & Telemetry" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'telemetry' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+              <button onClick={() => setActiveTab('telemetry')} aria-label="Data and Telemetry" title="Data & Telemetry" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'telemetry' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <BarChart3 className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Data & Telemetry</span>
               </button>
-              <button onClick={() => setActiveTab('sandbox')} aria-label="Tools and Math" title="Tools & Math" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'sandbox' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+              <button onClick={() => setActiveTab('vision')} aria-label="Vision Inspection" title="Vision & OCR Studio" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'vision' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <Eye className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Vision & OCR</span>
+              </button>
+              <button onClick={() => setActiveTab('assets')} aria-label="Asset Registry" title="Asset Registry" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'assets' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <Wrench className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Asset Registry</span>
+              </button>
+              <button onClick={() => setActiveTab('investigation')} aria-label="Incident Investigation" title="AI Incident Investigation" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'investigation' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <FileSearch className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Incident Investigation</span>
+              </button>
+              <button onClick={() => setActiveTab('pipeline')} aria-label="Pipeline Inspector" title="Agent Pipeline Inspector" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'pipeline' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <GitBranch className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Pipeline Inspector</span>
+              </button>
+              <button onClick={() => setActiveTab('sandbox')} aria-label="Tools and Math" title="Tools & Math" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'sandbox' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <Terminal className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Code Sandbox</span>
               </button>
-              <button onClick={() => setActiveTab('approvals')} aria-label="Approvals" title="Human Approvals" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'approvals' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
+              <button onClick={() => setActiveTab('models')} aria-label="Model Manager" title="Local Model Manager" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'models' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <Cpu className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Model Manager</span>
+              </button>
+              <button onClick={() => setActiveTab('approvals')} aria-label="Approvals" title="Human Approvals" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'approvals' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <ShieldCheck className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Approvals</span>
               </button>
-              <button onClick={() => setActiveTab('benchmarks')} aria-label="Evaluations" title="Evaluations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'benchmarks' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+              <button onClick={() => setActiveTab('benchmarks')} aria-label="Evaluations" title="Evaluations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'benchmarks' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                 <Award className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Evaluations</span>
               </button>
+              <button onClick={() => setActiveTab('observability')} aria-label="Observability" title="System Observability & Audit" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'observability' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <Activity className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Observability & Audit</span>
+              </button>
               {currentUser.role === 'admin' && (
-                <button onClick={() => setActiveTab('integrations')} aria-label="Security and integrations" title="Security & integrations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2.5 text-sm md:justify-start md:px-3 ${activeTab === 'integrations' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
+                <button onClick={() => setActiveTab('integrations')} aria-label="Security and integrations" title="Security & integrations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'integrations' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
                   <Shield className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Security & integrations</span>
                 </button>
               )}
@@ -824,7 +891,33 @@ export const App: React.FC = () => {
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4 md:px-6">
               <div className="flex items-center gap-2 text-sm font-medium text-neutral-100">
-                {activeTab === 'overview' ? 'Operations Center' : activeTab === 'workbench' ? 'Workbench' : activeTab === 'knowledge' ? 'Knowledge Hub' : activeTab === 'telemetry' ? 'Data & Telemetry' : activeTab === 'sandbox' ? 'Tools & Math' : activeTab === 'approvals' ? 'Human Approvals' : activeTab === 'benchmarks' ? 'Evaluations' : 'Security & integrations'}
+                {activeTab === 'overview'
+                  ? 'Operations Center'
+                  : activeTab === 'workbench'
+                  ? 'Workbench'
+                  : activeTab === 'knowledge'
+                  ? 'Knowledge Hub'
+                  : activeTab === 'telemetry'
+                  ? 'Data & Telemetry'
+                  : activeTab === 'vision'
+                  ? 'Vision & OCR Studio'
+                  : activeTab === 'assets'
+                  ? 'Asset Registry'
+                  : activeTab === 'investigation'
+                  ? 'AI Incident Investigation'
+                  : activeTab === 'pipeline'
+                  ? 'Pipeline Inspector'
+                  : activeTab === 'sandbox'
+                  ? 'Tools & Math'
+                  : activeTab === 'models'
+                  ? 'Model Manager'
+                  : activeTab === 'approvals'
+                  ? 'Human Approvals'
+                  : activeTab === 'benchmarks'
+                  ? 'Evaluations'
+                  : activeTab === 'observability'
+                  ? 'Observability & Audit'
+                  : 'Security & integrations'}
                 <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-normal text-neutral-400">LOCAL-FIRST</span>
               </div>
               <div className="flex items-center gap-3 text-[10px] text-neutral-500">
@@ -892,6 +985,12 @@ export const App: React.FC = () => {
                         <div className="mt-6 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
                           <div className="mb-3 flex items-center gap-2 text-sm font-medium text-neutral-200"><Download className="h-4 w-4 text-emerald-300" /> Generated files</div>
                           <div className="space-y-2">
+                            {svgPreviewArtifact && svgPreviewUrl && (
+                              <figure className="mb-3 overflow-hidden rounded-xl border border-white/10 bg-white p-2">
+                                <img src={svgPreviewUrl} alt={`Preview of ${svgPreviewArtifact.filename}`} className="max-h-[420px] w-full object-contain" />
+                                <figcaption className="px-2 pt-2 text-xs text-neutral-500">Conceptual diagram preview · open or download the SVG source for full size.</figcaption>
+                              </figure>
+                            )}
                             {sessionArtifacts.map((artifact) => (
                               <div key={artifact.filename} className="flex items-center justify-between gap-3 rounded-xl bg-black/20 px-3 py-2 text-xs">
                                 <span className="min-w-0 truncate text-neutral-300">{artifact.filename} · {artifact.size_bytes.toLocaleString()} bytes</span>
@@ -1249,6 +1348,62 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {activeTab === 'models' && <ModelManager currentUser={currentUser} />}
+            {activeTab === 'vision' && (
+              <VisionStudio
+                onSendToWorkbench={(visionPrompt) => {
+                  setPrompt(visionPrompt)
+                  setActiveTab('workbench')
+                }}
+              />
+            )}
+            {activeTab === 'assets' && (
+              <AssetRegistry
+                onInvestigateAsset={(asset) => {
+                  setSelectedAssetForInvestigation(asset)
+                  setActiveTab('investigation')
+                }}
+                onRequestApproval={(asset) => {
+                  setApprovalActionType('schedule_maintenance_inspection')
+                  setApprovalTarget(`${asset.asset_code} (${asset.name})`)
+                  setApprovalAction(`Inspect ${asset.asset_code}: health ${asset.health_score}%, status ${asset.status}`)
+                  setApprovalEvidence(
+                    `Temp: ${asset.temperature_c ?? 'N/A'}°C, Vibration: ${asset.vibration_mms ?? 'N/A'} mm/s, Pressure: ${asset.pressure_psi ?? 'N/A'} psi`
+                  )
+                  setApprovalArtifact('')
+                  setApprovalNotice(null)
+                  setShowApprovalModal(true)
+                }}
+              />
+            )}
+            {activeTab === 'investigation' && (
+              <IncidentInvestigation
+                initialAsset={selectedAssetForInvestigation}
+                onSubmitApproval={(target, action, evidence) => {
+                  setApprovalActionType('publish_engineering_assessment')
+                  setApprovalTarget(target)
+                  setApprovalAction(action)
+                  setApprovalEvidence(evidence)
+                  setApprovalArtifact('')
+                  setApprovalNotice(null)
+                  setShowApprovalModal(true)
+                }}
+                onOpenWorkbench={(nextPrompt) => {
+                  setPrompt(nextPrompt)
+                  setActiveTab('workbench')
+                }}
+              />
+            )}
+            {activeTab === 'pipeline' && (
+              <PipelineInspector
+                lastRouteDecision={routeDecision}
+                lastTools={liveTools}
+                lastCitations={citationDetails}
+              />
+            )}
+            {activeTab === 'observability' && (
+              <ObservabilityConsole health={health} ready={ready} currentUser={currentUser} />
+            )}
             {activeTab === 'approvals' && <ApprovalsConsole currentUser={currentUser} />}
             {activeTab === 'benchmarks' && <BenchmarkDashboard currentUser={currentUser} />}
             {activeTab === 'integrations' && currentUser.role === 'admin' && <IntegrationConsole />}

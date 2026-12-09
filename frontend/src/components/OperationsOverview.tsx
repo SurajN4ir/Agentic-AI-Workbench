@@ -24,7 +24,23 @@ interface OperationsOverviewProps {
   health: HealthStatus | null
   ready: HealthStatus | null
   currentUser: User
-  onNavigate: (tab: 'overview' | 'workbench' | 'knowledge' | 'sandbox' | 'benchmarks' | 'integrations') => void
+  onNavigate: (
+    tab:
+      | 'overview'
+      | 'workbench'
+      | 'knowledge'
+      | 'telemetry'
+      | 'vision'
+      | 'assets'
+      | 'investigation'
+      | 'pipeline'
+      | 'sandbox'
+      | 'models'
+      | 'approvals'
+      | 'benchmarks'
+      | 'observability'
+      | 'integrations'
+  ) => void
   onLaunchPrompt: (prompt: string) => void
   onOpenDeliverableModal: () => void
 }

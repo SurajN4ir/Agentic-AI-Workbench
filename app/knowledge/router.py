@@ -937,3 +937,96 @@ async def search_knowledge(
         results=items,
         formatted_context=context,
     )
+
+
+# ─── Vision Inspection Studio Route ──────────────────────────────────────────
+
+
+IMAGE_INSPECT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff"}
+
+
+@router.post("/vision-inspect", response_model=dict[str, Any])
+async def vision_inspect_image(
+    file: UploadFile = File(...),
+    prompt: str = Form("Inspect this industrial equipment image for gauge readings, serial tags, physical wear, or safety anomalies."),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Runs local OCR extraction + local Ollama vision inspection on an uploaded image."""
+    import asyncio
+    import base64
+    import io
+    import time
+
+    import httpx
+    from PIL import Image
+
+    from app.config import get_settings
+    from app.knowledge.ocr.pipeline import get_ocr_pipeline
+    from app.models.registry import get_compatible_model_for_role
+
+    filename = file.filename or "inspection_image.png"
+    ext = Path(filename).suffix.lower()
+    if ext not in IMAGE_INSPECT_EXTENSIONS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported image type '{ext}'. Allowed: {sorted(IMAGE_INSPECT_EXTENSIONS)}",
+        )
+
+    raw_bytes = await file.read()
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Image exceeds 10 MB limit.")
+
+    try:
+        pil_img: Image.Image = Image.open(io.BytesIO(raw_bytes))
+        width, height = pil_img.size
+        if pil_img.mode not in ("RGB", "L"):
+            pil_img = pil_img.convert("RGB")
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid image file: {exc}") from exc
+
+    t0 = time.perf_counter()
+    ocr_res = await asyncio.to_thread(get_ocr_pipeline().process_image, pil_img)
+
+    buf = io.BytesIO()
+    pil_img.save(buf, format="PNG")
+    b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
+
+    vision_model = get_compatible_model_for_role("vision", requires_vision=True)
+    ollama_url = get_settings().ollama_base_url.rstrip("/")
+    vision_analysis = ""
+    vision_status = "ok"
+
+    try:
+        payload = {
+            "model": vision_model,
+            "system": (
+                "You are an industrial multimodal inspection assistant. "
+                "Describe only what is visibly observable in the image (equipment type, condition, gauge/label readings, visible anomalies). "
+                "Do not invent measurements or asset IDs that are not visible."
+            ),
+            "prompt": prompt.strip() or "Inspect this image and summarize visible condition, readings, and any anomalies.",
+            "images": [b64_img],
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0.1, "num_predict": 512},
+        }
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(f"{ollama_url}/api/generate", json=payload)
+            resp.raise_for_status()
+            vision_analysis = resp.json().get("response", "").strip()
+    except Exception as exc:
+        vision_status = f"unavailable: {exc}"
+
+    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+    return {
+        "filename": filename,
+        "width": width,
+        "height": height,
+        "ocr_text": ocr_res.text,
+        "ocr_engine": ocr_res.engine,
+        "ocr_confidence": ocr_res.confidence,
+        "vision_model": vision_model,
+        "vision_status": vision_status,
+        "vision_analysis": vision_analysis,
+        "latency_ms": latency_ms,
+    }

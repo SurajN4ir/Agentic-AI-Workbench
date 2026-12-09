@@ -77,8 +77,19 @@ class ApiClient {
       throw new Error('Connection refused: Backend API is starting or unreachable. Please retry in a moment.')
     }
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Invalid credentials or login failed' }))
-      throw new Error(err.detail || 'Authentication failed')
+      const err: unknown = await res.json().catch(() => null)
+      const detail =
+        typeof err === 'object' && err !== null && 'detail' in err && typeof err.detail === 'string'
+          ? err.detail
+          : null
+      if (detail) throw new Error(detail)
+      if (res.status === 401 || res.status === 403) {
+        throw new Error('Invalid username or password.')
+      }
+      if (res.status >= 500) {
+        throw new Error(`Backend service error (HTTP ${res.status}). Check that the API server is running and the frontend proxy targets it.`)
+      }
+      throw new Error(`Authentication request failed (HTTP ${res.status}).`)
     }
     const data: TokenResponse = await res.json()
     if (data.access_token) {
@@ -148,8 +159,9 @@ class ApiClient {
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
+    let streamCompleted = false
 
-    while (true) {
+    while (!streamCompleted) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
@@ -166,12 +178,25 @@ class ApiClient {
           try {
             const parsed = JSON.parse(rawData)
             onEvent(currentEvent, parsed)
+            if (currentEvent === 'error') {
+              throw new Error(parsed?.error || 'The agent stream reported an error')
+            }
+            if (currentEvent === 'done') {
+              streamCompleted = true
+              break
+            }
           } catch {
+            if (currentEvent === 'error') throw new Error(rawData || 'The agent stream reported an error')
             onEvent(currentEvent, rawData)
           }
         }
       }
+      if (streamCompleted) {
+        await reader.cancel()
+        break
+      }
     }
+    if (!streamCompleted) throw new Error('The agent stream closed before returning a final result')
   }
 
   // --- Knowledge & RAG ---
