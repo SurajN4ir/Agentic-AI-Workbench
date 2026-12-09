@@ -196,8 +196,9 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         <div className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label className="block text-[11px] font-medium text-neutral-400 mb-1">Target Asset Code</label>
+              <label htmlFor="inv-asset-code" className="block text-[11px] font-medium text-neutral-400 mb-1">Target Asset Code</label>
               <input
+                id="inv-asset-code"
                 list="registered-assets-list"
                 value={assetCode}
                 onChange={(e) => setAssetCode(e.target.value)}
@@ -210,8 +211,9 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
               </datalist>
             </div>
             <div className="md:col-span-2">
-              <label className="block text-[11px] font-medium text-neutral-400 mb-1">Observed Anomaly / Symptom</label>
+              <label htmlFor="inv-symptom" className="block text-[11px] font-medium text-neutral-400 mb-1">Observed Anomaly / Symptom</label>
               <input
+                id="inv-symptom"
                 value={symptom}
                 onChange={(e) => setSymptom(e.target.value)}
                 className="w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs text-white"

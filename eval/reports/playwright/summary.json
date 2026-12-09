@@ -1,0 +1,77 @@
+{
+  "steps": [
+    {
+      "step": "login",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "operations_center",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "governance_workspaces_totp",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "asset_registry_seed",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "predictive_risk_panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "knowledge_hub",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "workbench",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "investigation_run",
+      "ok": true,
+      "detail": "30s"
+    },
+    {
+      "step": "investigation_citation_status_shown",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "model_manager",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "telemetry_page",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "vision_page",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "mobile_layout_renders",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "step": "logout",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "console_errors": [],
+  "passed": 14,
+  "total": 14
+}

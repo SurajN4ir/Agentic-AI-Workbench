@@ -777,8 +777,10 @@ export const App: React.FC = () => {
 
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-neutral-400 mb-1">Username</label>
+                <label htmlFor="login-username" className="block text-xs font-medium text-neutral-400 mb-1">Username</label>
                 <input
+                  id="login-username"
+                  autoComplete="username"
                   type="text"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
@@ -788,9 +790,11 @@ export const App: React.FC = () => {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-neutral-400 mb-1">Password</label>
+                <label htmlFor="login-password" className="block text-xs font-medium text-neutral-400 mb-1">Password</label>
                 <div className="relative">
                   <input
+                    id="login-password"
+                    autoComplete="current-password"
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

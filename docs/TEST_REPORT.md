@@ -38,3 +38,14 @@ RTX 5050 8 GB: qwen3.5:4b vision + llama3.2 + gemma4:e4b co-residency causes
 vision HTTP 500s. Single-heavy-model lifecycle policy should be applied to
 the OCR/vision path too (backlog). Full pytest (incl. live Ollama tests)
 ≈133 s.
+
+
+## Addendum — production-grade pass (same day)
+- New suites: tests/test_tenancy.py (3), tests/test_exports_vision.py (2),
+  tests/test_citation_grounding_eval.py (4). Full run: **383 passed, 1 skipped**.
+- Alembic 0003 verified on live-DB copy: upgrade+downgrade+upgrade;
+  data preserved; per-owner asset uniqueness enforced by DB.
+- Live agent: citations_verified=true (llama3.2, turbine manual, strict prompt).
+- Playwright E2E (scripts/verify_playwright_e2e.py): 14/14 PASS, 0 console
+  errors; screenshots eval/reports/playwright/01..08.
+- Frontend build: main chunk 394 kB (lazy tabs), was 516 kB.

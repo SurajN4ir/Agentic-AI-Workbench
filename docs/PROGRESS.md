@@ -27,3 +27,28 @@
 3. Asset-code unique-per-owner; first-class workspace entity.
 4. Vision human-verification UI; investigation DOCX export.
 5. TOTP enroll/disable UI; frontend code-splitting.
+
+
+## 2026-12-09 (later) — Production-grade completion pass
+- Alembic 0003 (tenancy tables, telemetry/investigations/vision tables,
+  workspace_id columns, per-owner asset_code uniqueness): verified on a copy
+  of the live DB (data preserved: 2 users/12 docs), downgrade+upgrade
+  round-trip, same-code-two-owners insert test; applied to live DB.
+  Fixed pre-existing broken alembic.ini/env.py along the way.
+- Tenancy: organizations/workspaces/memberships, server-side visibility
+  (owner OR workspace member; admin all; 404-not-403 on single reads),
+  cross-tenant tests (tests/test_tenancy.py).
+- VRAM: sync eviction in OCR vision engine + prepare_for_model in
+  vision-inspect endpoint (agent path already coordinated).
+- Exports: investigation DOCX/PDF via existing stdlib generators (magic-byte
+  tests); vision human-verification endpoint + UI toggle.
+- TOTP enroll/disable UI + workspace management in Governance; login label
+  a11y; lazy-loaded tabs (main chunk 516->394 kB).
+- Citation grounding eval: supported=true / uncited=false / fabricated=false
+  (tests/test_citation_grounding_eval.py); LIVE agent run achieved
+  citations_verified=true on turbine manual with a strict-format prompt.
+- Playwright browser E2E: 14/14 steps, 0 console errors, screenshots in
+  eval/reports/playwright/ (scripts/verify_playwright_e2e.py).
+- Full suite: 383 passed, 1 skipped. Ruff clean.
+- Live bug found & fixed: existing DBs lacked workspace_id columns
+  (migration applied live + init_db safety patch).

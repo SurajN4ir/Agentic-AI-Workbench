@@ -11,12 +11,6 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 
-import pytest
-import pytest_asyncio
-from app.database import Base, get_db
-from app.identity.models import User
-from app.identity.service import create_access_token, hash_password
-
 # Register every model on Base.metadata before test_engine.create_all runs
 # (FK resolution for workspace_id columns etc.).
 import app.approvals.models  # noqa: E402,F401
@@ -28,6 +22,11 @@ import app.knowledge.jobs  # noqa: E402,F401
 import app.knowledge.models  # noqa: E402,F401
 import app.sessions.models  # noqa: E402,F401
 import app.tenancy.models  # noqa: E402,F401
+import pytest
+import pytest_asyncio
+from app.database import Base, get_db
+from app.identity.models import User
+from app.identity.service import create_access_token, hash_password
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
