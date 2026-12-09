@@ -46,6 +46,7 @@ from app.models.router import router as model_ops_router
 from app.routing.router import router as routing_router
 from app.security_lab.router import router as security_lab_router
 from app.sessions.router import router as sessions_router
+from app.tenancy.router import router as tenancy_router
 from app.tools.router import router as tools_router
 
 # ─── Logging setup ───────────────────────────────────────────────────────────
@@ -163,6 +164,7 @@ def create_app() -> FastAPI:
     app.include_router(dashboard_router, prefix="/api/v1")
     app.include_router(model_ops_router, prefix="/api/v1")
     app.include_router(admin_users_router, prefix="/api/v1")
+    app.include_router(tenancy_router, prefix="/api/v1")
 
 
 

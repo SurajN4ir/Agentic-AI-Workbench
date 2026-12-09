@@ -20,6 +20,8 @@ class Investigation(Base):
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid(), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         sa.Uuid(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid(), sa.ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
     asset_code: Mapped[str] = mapped_column(sa.String(64), nullable=False, index=True)
     symptom: Mapped[str] = mapped_column(sa.Text, nullable=False)
     evidence: Mapped[list[dict[str, object]]] = mapped_column(sa.JSON(), nullable=False, default=list)

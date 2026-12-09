@@ -20,6 +20,7 @@ router = APIRouter(prefix="/investigations", tags=["Incident Investigation"])
 
 class InvestigationCreate(BaseModel):
     asset_code: str = Field(..., min_length=1, max_length=64)
+    workspace_id: str | None = None
     symptom: str = Field(..., min_length=1, max_length=4000)
     evidence: list[dict[str, Any]] = Field(default_factory=list)
     analysis: str = ""
@@ -59,17 +60,22 @@ def _out(i: Investigation) -> InvestigationOut:
         created_at=i.created_at, updated_at=i.updated_at)
 
 
-def _visible(user: User) -> Any:
-    return None if user.role == "admin" else Investigation.user_id == user.id
+async def _visible(db: AsyncSession, user: User) -> Any:
+    from app.tenancy.service import my_workspace_ids, visible_filter
+
+    return visible_filter(user, Investigation.user_id, Investigation.workspace_id,
+                          await my_workspace_ids(db, user))
 
 
 async def _get_owned(db: AsyncSession, inv_id: str, user: User) -> Investigation:
+    from app.tenancy.service import can_access
+
     try:
         uid = uuid.UUID(inv_id)
     except ValueError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid investigation ID") from exc
     inv = (await db.execute(select(Investigation).where(Investigation.id == uid))).scalar_one_or_none()
-    if inv is None or (user.role != "admin" and inv.user_id != user.id):
+    if inv is None or not await can_access(db, user, inv.user_id, inv.workspace_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Investigation not found")
     return inv
 
@@ -78,7 +84,18 @@ async def _get_owned(db: AsyncSession, inv_id: str, user: User) -> Investigation
 async def create_investigation(payload: InvestigationCreate,
                                user: User = Depends(get_current_user),
                                db: AsyncSession = Depends(get_db)) -> InvestigationOut:
-    inv = Investigation(user_id=user.id, **payload.model_dump())
+    data = payload.model_dump()
+    if data.get("workspace_id"):
+        from app.tenancy.service import assert_workspace_access
+
+        try:
+            ws = await assert_workspace_access(db, user, data["workspace_id"])
+        except LookupError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Workspace not found") from exc
+        except PermissionError as exc:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+        data["workspace_id"] = ws.id
+    inv = Investigation(user_id=user.id, **data)
     db.add(inv)
     await db.commit()
     await db.refresh(inv)
@@ -89,7 +106,7 @@ async def create_investigation(payload: InvestigationCreate,
 async def list_investigations(user: User = Depends(get_current_user),
                               db: AsyncSession = Depends(get_db)) -> list[InvestigationOut]:
     stmt = select(Investigation).order_by(desc(Investigation.created_at)).limit(100)
-    vis = _visible(user)
+    vis = await _visible(db, user)
     if vis is not None:
         stmt = stmt.where(vis)
     rows = (await db.execute(stmt)).scalars().all()

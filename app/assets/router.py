@@ -60,6 +60,7 @@ class AssetCreateRequest(BaseModel):
     vibration_mms: float | None = None
     pressure_psi: float | None = None
     linked_document: str | None = Field(default=None, max_length=255)
+    workspace_id: str | None = None
     notes: str | None = None
 
 
@@ -118,18 +119,23 @@ async def _ensure_assets_table(db: AsyncSession) -> None:
     )
 
 
-def _visible(user: User) -> Any:
-    """Non-admins only see their own assets (workspace isolation)."""
-    return None if user.role == "admin" else IndustrialAsset.user_id == user.id
+async def _visible(db: AsyncSession, user: User) -> Any:
+    """Tenant-aware visibility: own assets or assets in my workspaces (admin: all)."""
+    from app.tenancy.service import my_workspace_ids, visible_filter
+
+    return visible_filter(user, IndustrialAsset.user_id, IndustrialAsset.workspace_id,
+                          await my_workspace_ids(db, user))
 
 
 async def _get_owned(db: AsyncSession, asset_id: str, user: User) -> IndustrialAsset:
+    from app.tenancy.service import can_access
+
     try:
         uid = uuid.UUID(asset_id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid asset ID") from exc
     asset = (await db.execute(select(IndustrialAsset).where(IndustrialAsset.id == uid))).scalar_one_or_none()
-    if asset is None or (user.role != "admin" and asset.user_id != user.id):
+    if asset is None or not await can_access(db, user, asset.user_id, asset.workspace_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
     return asset
 
@@ -141,7 +147,7 @@ async def list_assets(
 ) -> list[AssetOut]:
     await _ensure_assets_table(db)
     stmt = select(IndustrialAsset).order_by(desc(IndustrialAsset.updated_at))
-    vis = _visible(current_user)
+    vis = await _visible(db, current_user)
     if vis is not None:
         stmt = stmt.where(vis)
     rows = (await db.execute(stmt)).scalars().all()
@@ -155,13 +161,27 @@ async def create_asset(
     db: AsyncSession = Depends(get_db),
 ) -> AssetOut:
     await _ensure_assets_table(db)
+    workspace_id: uuid.UUID | None = None
+    if payload.workspace_id:
+        from app.tenancy.service import assert_workspace_access
+
+        try:
+            ws = await assert_workspace_access(db, current_user, payload.workspace_id)
+            workspace_id = ws.id
+        except LookupError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found") from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    # Unique per owner (not globally): two tenants may both own COMPRESSOR-003.
     existing = (
-        await db.execute(select(IndustrialAsset).where(IndustrialAsset.asset_code == payload.asset_code.strip()))
+        await db.execute(select(IndustrialAsset).where(
+            IndustrialAsset.asset_code == payload.asset_code.strip(),
+            IndustrialAsset.user_id == current_user.id))
     ).scalar_one_or_none()
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Asset '{payload.asset_code}' already exists.",
+            detail=f"Asset '{payload.asset_code}' already exists for your account.",
         )
 
     score, health_status = compute_asset_health(
@@ -169,6 +189,7 @@ async def create_asset(
     )
     asset = IndustrialAsset(
         user_id=current_user.id,
+        workspace_id=workspace_id,
         asset_code=payload.asset_code.strip(),
         name=payload.name.strip(),
         asset_type=payload.asset_type.strip(),
@@ -347,6 +368,10 @@ async def seed_demo_assets(current_user: User = Depends(get_current_user),
                            db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     await _ensure_assets_table(db)
     import math as _math
+
+    from app.tenancy.service import ensure_default_workspace
+
+    default_ws = await ensure_default_workspace(db, current_user)
     demo = [
         ("MACHINE-001", "Gas Turbine Generator Unit-1", "Gas Turbine", "Sector 4", 94.5, 8.2, 210.0, 0.55, 0.10),
         ("TURBINE-002", "High-Pressure Boiler Feed Pump", "Feed Pump", "Sector 1", 72.1, 2.4, 180.0, 0.02, 0.005),
@@ -360,7 +385,7 @@ async def seed_demo_assets(current_user: User = Depends(get_current_user),
         if existing:
             continue
         score, hstatus = compute_asset_health(t_end, v_end, p_end)
-        asset = IndustrialAsset(user_id=current_user.id, asset_code=code, name=name, asset_type=atype,
+        asset = IndustrialAsset(user_id=current_user.id, workspace_id=default_ws.id, asset_code=code, name=name, asset_type=atype,
                                 location=loc, status=hstatus, health_score=score, temperature_c=t_end,
                                 vibration_mms=v_end, pressure_psi=p_end,
                                 notes="SYNTHETIC DEMO DATA — generated for demonstration, not measured telemetry.")

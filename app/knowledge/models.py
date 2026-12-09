@@ -92,6 +92,12 @@ class KnowledgeDocument(Base):
         nullable=True,
         index=True,
     )
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql"),
+        sa.ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         nullable=False,
@@ -165,6 +171,9 @@ class VisionInspection(Base):
         primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         sa.Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql"),
+        sa.ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
     filename: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     width: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
     height: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)

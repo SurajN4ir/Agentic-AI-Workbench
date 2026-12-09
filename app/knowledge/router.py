@@ -1061,7 +1061,15 @@ async def list_vision_inspections(
 
     stmt = _select(VisionInspection).order_by(desc(VisionInspection.created_at)).limit(50)
     if current_user.role != "admin":
-        stmt = stmt.where(VisionInspection.user_id == current_user.id)
+        from sqlalchemy import or_ as _or
+
+        from app.tenancy.service import my_workspace_ids
+
+        ws_ids = await my_workspace_ids(db, current_user)
+        clauses = [VisionInspection.user_id == current_user.id]
+        if ws_ids:
+            clauses.append(VisionInspection.workspace_id.in_(ws_ids))
+        stmt = stmt.where(_or(*clauses))
     rows = (await db.execute(stmt)).scalars().all()
     return [{
         "inspection_id": str(r.id), "filename": r.filename, "width": r.width, "height": r.height,
