@@ -63,7 +63,8 @@ async def create_workspace(payload: WorkspaceCreate, user: User = Depends(get_cu
     base = re.sub(r"[^a-z0-9]+", "-", payload.name.lower()).strip("-") or "workspace"
     slug, n = base, 2
     while (await db.execute(select(Workspace).where(Workspace.slug == slug))).scalar_one_or_none():
-        slug = f"{base}-{n}"; n += 1
+        slug = f"{base}-{n}"
+        n += 1
     ws = Workspace(name=payload.name, slug=slug, owner_user_id=user.id, organization_id=payload.organization_id)
     db.add(ws)
     await db.flush()

@@ -3,9 +3,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import Any
-
-from typing import cast
+from typing import Any, cast
 
 from sqlalchemy import ColumnElement, Table, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
