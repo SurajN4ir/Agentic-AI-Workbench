@@ -1,6 +1,6 @@
 # Sovereign On-Premise Agentic AI Workbench
 
-[![Tests](https://img.shields.io/badge/pytest-374%20passed%20%7C%201%20skipped-brightgreen.svg)](#test-and-verification-suite)
+[![Tests](https://img.shields.io/badge/pytest-383%20passed%20%7C%201%20skipped-brightgreen.svg)](#test-and-verification-suite)
 [![Browser acceptance](https://img.shields.io/badge/browser%20acceptance-13%2F13-success.svg)](#browser-and-docker-runtime-acceptance)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688.svg)](https://fastapi.tiangolo.com/)
