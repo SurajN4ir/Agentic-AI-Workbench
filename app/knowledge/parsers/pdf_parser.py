@@ -48,9 +48,12 @@ class PDFParser(BaseDocumentParser):
                 blocks = [b.strip() for b in re.split(r"\n\s*\n|\n", raw_text) if b.strip()]
                 for b in blocks:
                     sec_type = "paragraph"
+                    is_bullet_or_kv = b.startswith(("-", "*", "•")) or (
+                        ":" in b and not re.match(r"^\d+(?:\.\d+)*\.?\s+", b)
+                    )
                     if "|" in b or "\t" in b:
                         sec_type = "table"
-                    elif len(b) < 80 and not b.endswith((".", ":", ";")):
+                    elif len(b) < 80 and not b.endswith((".", ":", ";")) and not is_bullet_or_kv:
                         sec_type = "heading"
 
                     sections.append(
