@@ -994,6 +994,14 @@ async def vision_inspect_image(
 
     vision_model = get_compatible_model_for_role("vision", requires_vision=True)
     ollama_url = get_settings().ollama_base_url.rstrip("/")
+
+    # VRAM coordination: evict idle heavy models before vision inference.
+    try:
+        from app.models.lifecycle import get_model_lifecycle_manager
+
+        await get_model_lifecycle_manager().prepare_for_model(vision_model, ollama_url)
+    except Exception as exc:
+        logger.debug("VRAM prepare_for_model skipped: %s", exc)  # best-effort; inference below reports real failures
     vision_analysis = ""
     vision_status = "ok"
 

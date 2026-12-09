@@ -62,6 +62,34 @@ class ModelLifecycleManager:
     def active_models(self) -> dict[str, int]:
         return {k: v for k, v in self._active_counts.items() if v > 0}
 
+    def evict_other_heavy_sync(self, keep_model: str, base_url: str) -> list[str]:
+        """Sync (blocking) variant for non-async callers (OCR vision engine):
+        evict idle heavy models other than `keep_model` so a vision/OCR request
+        on an 8 GB GPU does not fail with HTTP 500 under co-residency.
+        Never evicts models with in-flight inference. Returns evicted names."""
+        if not self.single_heavy_model or not is_heavy_model(keep_model):
+            return []
+        evicted: list[str] = []
+        try:
+            with httpx.Client(base_url=base_url.rstrip("/"), timeout=httpx.Timeout(10.0, connect=2.0)) as client:
+                resp = client.get("/api/ps")
+                if resp.status_code != 200:
+                    return []
+                for item in resp.json().get("models", []) or []:
+                    name = str(item.get("name", ""))
+                    if not name or name == keep_model or not is_heavy_model(name):
+                        continue
+                    if self._active_counts.get(name, 0) > 0:
+                        continue
+                    r = client.post("/api/generate", json={"model": name, "keep_alive": 0, "prompt": ""})
+                    if r.status_code == 200:
+                        evicted.append(name)
+        except Exception as exc:  # best-effort coordination; inference proceeds regardless
+            logger.debug("Sync VRAM eviction skipped/failed: %s", exc)
+        if evicted:
+            logger.info("Evicted idle heavy models %s before %s (VRAM coordination)", evicted, keep_model)
+        return evicted
+
     async def get_gpu_memory(self) -> GpuMemoryInfo:
         """Queries local NVIDIA GPU VRAM via nvidia-smi with graceful fallback."""
         try:
