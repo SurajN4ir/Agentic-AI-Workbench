@@ -150,6 +150,15 @@ async def init_db() -> None:
                     await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN source_path VARCHAR(512)"))
                 if "updated_at" not in existing_cols:
                     await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN updated_at DATETIME DEFAULT '2026-01-01 00:00:00'"))
+                if "workspace_id" not in existing_cols:
+                    await conn.execute(text("ALTER TABLE knowledge_documents ADD COLUMN workspace_id CHAR(32)"))
+            # Generic workspace_id safety patch for tables predating tenancy
+            # (non-Alembic local DBs). Alembic 0003 is the canonical path.
+            for _tbl in ("industrial_assets", "investigations", "vision_inspections"):
+                _res = await conn.execute(text(f"PRAGMA table_info({_tbl})"))
+                _cols = {row[1] for row in _res.fetchall()}
+                if _cols and "workspace_id" not in _cols:
+                    await conn.execute(text(f"ALTER TABLE {_tbl} ADD COLUMN workspace_id CHAR(32)"))
 
     logger.info("Database schema initialized on %s", engine.url.render_as_string(hide_password=True))
 
