@@ -208,7 +208,18 @@ export const VisionStudio: React.FC<VisionStudioProps> = ({ onSendToWorkbench })
           <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Inspection History ({history.length}) — persisted, owner-scoped</h3>
           {history.length === 0 ? <p className="text-xs text-neutral-500">No inspections recorded yet.</p> : history.slice(0, 8).map((h) => (
             <div key={h.inspection_id} className="rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-[11px] text-neutral-300">
-              <span className="font-mono text-purple-300">{h.filename}</span> · {h.vision_model} · {h.vision_status} · {new Date(h.created_at).toLocaleString()}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span><span className="font-mono text-purple-300">{h.filename}</span> · {h.vision_model} · {h.vision_status} · {new Date(h.created_at).toLocaleString()}</span>
+                <button
+                  onClick={() => void (async () => {
+                    try { await api.verifyVisionInspection(h.inspection_id, !h.verified_by_human); await loadHistory() }
+                    catch (e) { setError(e instanceof Error ? e.message : 'Verification update failed') }
+                  })()}
+                  className={`rounded-lg border px-2 py-1 ${h.verified_by_human ? 'border-emerald-700/60 bg-emerald-950/50 text-emerald-300' : 'border-white/10 text-neutral-300 hover:bg-white/5'}`}
+                >
+                  {h.verified_by_human ? '✓ Human verified' : 'Mark human-verified'}
+                </button>
+              </div>
               <p className="mt-1 line-clamp-2 text-neutral-400">{h.vision_analysis || '(no vision analysis)'}</p>
             </div>
           ))}

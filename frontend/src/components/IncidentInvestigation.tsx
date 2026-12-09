@@ -51,12 +51,12 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
   }
   useEffect(() => { void loadHistory() }, [])
 
-  const exportReport = async (id: string) => {
+  const exportReport = async (id: string, fmt: 'md' | 'docx' | 'pdf' = 'md') => {
     try {
-      const blob = await api.exportInvestigationMd(id)
+      const blob = fmt === 'md' ? await api.exportInvestigationMd(id) : await api.exportInvestigation(id, fmt)
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
-      a.href = url; a.download = `investigation_${id.slice(0, 8)}.md`; a.click()
+      a.href = url; a.download = `investigation_${id.slice(0, 8)}.${fmt}`; a.click()
       URL.revokeObjectURL(url)
     } catch (e) { setError(e instanceof Error ? e.message : 'Export failed') }
   }
@@ -260,10 +260,20 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
                 {saveNote && <p className="text-[11px] text-neutral-400">{saveNote}</p>}
                 <div className="flex flex-wrap gap-2">
                   {savedId && (
-                    <button onClick={() => void exportReport(savedId)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
-                      <Download className="h-3.5 w-3.5" /> Export Report (.md)
-                    </button>
+                    <>
+                      <button onClick={() => void exportReport(savedId)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
+                        <Download className="h-3.5 w-3.5" /> Export .md
+                      </button>
+                      <button onClick={() => void exportReport(savedId, 'docx')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
+                        <Download className="h-3.5 w-3.5" /> Export .docx
+                      </button>
+                      <button onClick={() => void exportReport(savedId, 'pdf')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
+                        <Download className="h-3.5 w-3.5" /> Export .pdf
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={() =>
@@ -334,7 +344,11 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
           {history.length === 0 ? <p className="text-xs text-neutral-500">No saved investigations yet. Run one above — it persists with its evidence and agent analysis.</p> : history.map((h) => (
             <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-[11px]">
               <span className="text-neutral-300"><span className="font-mono text-cyan-300">{h.asset_code}</span> · {h.status} · {new Date(h.created_at).toLocaleString()} · citations: {h.citations_verified === null ? 'n/a' : String(h.citations_verified)}</span>
-              <button onClick={() => void exportReport(h.id)} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .md</button>
+              <span className="flex gap-1">
+                <button onClick={() => void exportReport(h.id, 'md')} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .md</button>
+                <button onClick={() => void exportReport(h.id, 'docx')} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .docx</button>
+                <button onClick={() => void exportReport(h.id, 'pdf')} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .pdf</button>
+              </span>
             </div>
           ))}
         </section>

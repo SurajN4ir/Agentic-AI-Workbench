@@ -1086,3 +1086,32 @@ async def list_vision_inspections(
         "latency_ms": r.latency_ms, "verified_by_human": r.verified_by_human,
         "created_at": r.created_at.isoformat(),
     } for r in rows]
+
+
+class VisionVerifyRequest(BaseModel):
+    verified: bool
+
+
+@router.patch("/vision-inspections/{inspection_id}/verify", summary="Human-verify (or un-verify) a vision inspection")
+async def verify_vision_inspection(
+    inspection_id: str,
+    payload: VisionVerifyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Human verification workflow: an engineer confirms VLM/OCR findings were reviewed."""
+    from app.knowledge.models import VisionInspection
+    from app.tenancy.service import can_access
+
+    try:
+        iid = uuid.UUID(inspection_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid inspection ID") from exc
+    row = (await db.execute(select(VisionInspection).where(VisionInspection.id == iid))).scalar_one_or_none()
+    if row is None or not await can_access(db, current_user, row.user_id, row.workspace_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inspection not found")
+    row.verified_by_human = payload.verified
+    await db.commit()
+    await db.refresh(row)
+    return {"inspection_id": str(row.id), "verified_by_human": row.verified_by_human,
+            "verified_by": current_user.username}

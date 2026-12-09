@@ -747,6 +747,66 @@ class ApiClient {
     return res.blob()
   }
 
+  async exportInvestigation(invId: string, fmt: 'docx' | 'pdf'): Promise<Blob> {
+    const res = await fetch(`/api/v1/investigations/${invId}/export.${fmt}`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error(`Export (${fmt}) failed`)
+    return res.blob()
+  }
+
+  async verifyVisionInspection(inspectionId: string, verified: boolean): Promise<any> {
+    const res = await fetch(`/api/v1/knowledge/vision-inspections/${inspectionId}/verify`, {
+      method: 'PATCH', headers: this.getHeaders(), body: JSON.stringify({ verified }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Verification update failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Verification update failed')
+    return data
+  }
+
+  async listWorkspaces(): Promise<any[]> {
+    const res = await fetch('/api/v1/workspaces', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async createWorkspace(name: string): Promise<any> {
+    const res = await fetch('/api/v1/workspaces', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ name }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Create workspace failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Create workspace failed')
+    return data
+  }
+
+  async addWorkspaceMember(workspaceId: string, userId: string, role: string = 'member'): Promise<any> {
+    const res = await fetch(`/api/v1/workspaces/${workspaceId}/members`, {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ user_id: userId, role }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Add member failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Add member failed')
+    return data
+  }
+
+  async totpSetup(): Promise<{ provisioning_uri: string; qr_code_base64: string }> {
+    const res = await fetch('/api/v1/auth/2fa/setup', { headers: this.getHeaders() })
+    const data = await res.json().catch(() => ({ detail: '2FA setup failed' }))
+    if (!res.ok) throw new Error(data.detail || '2FA setup failed')
+    return data
+  }
+
+  async totpEnable(code: string): Promise<void> {
+    const res = await fetch('/api/v1/auth/2fa/enable', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ totp_code: code }),
+    })
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || '2FA enable failed') }
+  }
+
+  async totpDisable(code: string): Promise<void> {
+    const res = await fetch('/api/v1/auth/2fa/disable', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ totp_code: code }),
+    })
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || '2FA disable failed') }
+  }
+
   async listVisionInspections(): Promise<any[]> {
     const res = await fetch('/api/v1/knowledge/vision-inspections', { headers: this.getHeaders() })
     if (!res.ok) return []
