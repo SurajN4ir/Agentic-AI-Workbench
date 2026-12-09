@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, Field
@@ -14,6 +14,9 @@ from app.database import get_db
 from app.identity.dependencies import get_current_user
 from app.identity.models import User
 from app.investigations.models import Investigation
+
+if TYPE_CHECKING:
+    from app.artifacts.models import ReportSpec
 
 router = APIRouter(prefix="/investigations", tags=["Incident Investigation"])
 
@@ -161,7 +164,7 @@ async def export_markdown(inv_id: str, user: User = Depends(get_current_user),
                     headers={"Content-Disposition": f'attachment; filename="investigation_{inv.asset_code}.md"'})
 
 
-def _report_spec(inv: Investigation, fmt: str):
+def _report_spec(inv: Investigation, fmt: str) -> ReportSpec:
     from app.artifacts.models import ReportSpec, TextBlock
 
     evidence_lines = []

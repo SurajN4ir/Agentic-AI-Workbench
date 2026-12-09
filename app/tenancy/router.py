@@ -77,7 +77,7 @@ async def create_workspace(payload: WorkspaceCreate, user: User = Depends(get_cu
 
 @router.post("/{workspace_id}/members", status_code=status.HTTP_201_CREATED)
 async def add_member(workspace_id: str, payload: MemberAdd, user: User = Depends(get_current_user),
-                     db: AsyncSession = Depends(get_db)) -> dict:
+                     db: AsyncSession = Depends(get_db)) -> dict[str, str]:
     try:
         wid = uuid.UUID(workspace_id)
     except ValueError as exc:
