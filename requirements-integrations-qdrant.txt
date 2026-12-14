@@ -1,0 +1,2 @@
+# Optional local or loopback-server vector index.
+qdrant-client==1.20.0

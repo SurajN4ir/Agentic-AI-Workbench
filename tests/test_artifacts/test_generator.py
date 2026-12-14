@@ -8,9 +8,11 @@ import uuid
 
 import docx
 import openpyxl
+import pypdfium2
 import pytest
 from app.artifacts.generator import ArtifactGenerator
 from app.artifacts.models import ReportSpec, SheetSpec, SpreadsheetSpec, TableBlock, TextBlock
+from pptx import Presentation
 
 
 @pytest.fixture
@@ -125,3 +127,45 @@ def test_generate_markdown_report(session_id: str):
     assert "# Refinery Operations Log" in content
     assert "## Shift Highlights" in content
     assert "| CDU-1 | Online |" in content
+
+
+def test_generate_pptx_and_pdf_from_report_content(tmp_path, monkeypatch):
+    import app.artifacts.generator as generator
+
+    real_validate = generator.validate_workspace_path
+    monkeypatch.setattr(
+        generator,
+        "validate_workspace_path",
+        lambda path, session_id, create_parents=True: real_validate(
+            path, session_id, create_parents=create_parents, base_override=tmp_path
+        ),
+    )
+    spec = ReportSpec(
+        title="Synthetic Pump Verification",
+        subtitle="Controlled demo output",
+        author="Acceptance Test",
+        sections=[
+            TextBlock(heading="Finding", body="Asset NS-P101 maximum discharge pressure is 145.2 PSI [Source: synthetic-dossier.docx]."),
+            TableBlock(headers=["Asset", "Maximum Pressure"], rows=[["NS-P101", "145.2 PSI"]]),
+        ],
+        filename="pump-verification",
+    )
+    pptx_path = ArtifactGenerator.generate_pptx(spec, "format-test")
+    deck = Presentation(str(pptx_path))
+    assert pptx_path.suffix == ".pptx"
+    assert len(deck.slides) == 3
+    slide_text = "\n".join(shape.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame)
+    assert "Synthetic Pump Verification" in slide_text
+    assert "145.2 PSI" in slide_text
+    assert "synthetic-dossier.docx" in slide_text
+    table = next(shape.table for slide in deck.slides for shape in slide.shapes if shape.has_table)
+    assert table.cell(1, 0).text == "NS-P101"
+
+    pdf_path = ArtifactGenerator.generate_pdf(spec, "format-test")
+    pdf = pypdfium2.PdfDocument(str(pdf_path))
+    assert pdf_path.suffix == ".pdf"
+    assert len(pdf) >= 1
+    text = "\n".join(pdf[index].get_textpage().get_text_range() for index in range(len(pdf)))
+    assert "Synthetic Pump Verification" in text
+    assert "145.2 PSI" in text
+    assert "synthetic-dossier.docx" in text

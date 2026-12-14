@@ -12,7 +12,7 @@
 | **System Memory (RAM)** | 24 GB LPDDR5x Unified Memory | $\ge 32$ GB High-Speed DDR5 |
 | **Graphics (GPU / VRAM)** | Integrated AMD Radeon 860M (Shared Unified RAM) | Dedicated NVIDIA RTX 4080/4090 (16 GB Dedicated VRAM) |
 | **Operating System** | Windows 11 Pro (Host) + Hyper-V Containers | Ubuntu 22.04 LTS / Windows Subsystem for Linux (WSL2) |
-| **Local LLM Engine** | Ollama (Local Air-Gapped Daemon, localhost:11434) | Ollama + vLLM / llama.cpp Server |
+| **Local LLM Engine** | Ollama local daemon (`localhost:11434`; host egress is not established by this configuration) | Ollama + vLLM / llama.cpp Server |
 | **Target Quantized Model**| `qwen2.5:3b-instruct-q4_K_M` (~2.0 GB VRAM footprint) | `qwen2.5:7b-instruct` / `qwen2.5-coder:7b` (8-14 GB VRAM) |
 
 > [!NOTE] Hardware Distinction Notice
@@ -89,3 +89,20 @@ In addition to the synthetic evaluation runner, an end-to-end integration workfl
 ```
 
 The workflow completed in **2.89s** with full audit logging and zero host file system leakage.
+
+---
+
+## 6. Citation Grounding & Unit-Aware Verification (Before / After)
+
+Grounding evaluation was executed with the corrected `evaluate_grounding_suite` runner (`data: {"results": [...]}` schema and inline `[Source: ...]` sentence placement) comparing the pre-unit-aware validator (commit `2af0a62`) against the current validator, recorded in [`eval/reports/unit_grounding_before_after.json`](file:///D:/AGENTIC%20AI%20MAJOR%20PROJECT/eval/reports/unit_grounding_before_after.json).
+
+| Suite | Validator Version | Cases | Accuracy | True Grounded | False Acceptance | True Hallucination | False Rejection |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`grounding_suite`** | Old (`2af0a62`) | 7 | **100.0%** (`1.0000`) | 3 | 0 | 4 | 0 |
+| **`grounding_suite`** | New (`HEAD`) | 7 | **100.0%** (`1.0000`) | 3 | 0 | 4 | 0 |
+| **`unit_grounding_suite`** | Old (`2af0a62`) | 8 | **12.5%** (`0.1250`) | 1 | 3 | 0 | 4 |
+| **`unit_grounding_suite`** | New (`HEAD`) | 8 | **87.5%** (`0.8750`) | 4 | 0 | 3 | 1 |
+
+> [!NOTE] Scope & Known Limitation
+> - **Small Sample Size:** `unit_grounding_suite` consists of **8 hand-authored cases** (small $n$) targeting cross-unit conversions, unit-swap mismatches, and scientific notation; it does not represent general open-ended semantic entailment.
+> - **Known Limitation (`unit_02_speed_hz_true`):** The claim *"The TG-8500 turbine operates at a synchronous frequency of 60 Hz."* against manual evidence stating `3600 RPM` is rejected by the current validator as `UNVERIFIABLE_SEMANTIC` (the single false rejection above). Although `60 Hz == 3600 RPM` passes dimensional quantity checks, the claim shares insufficient non-numeric lexical overlap with the evidence chunk under the current lexical-overlap screen.

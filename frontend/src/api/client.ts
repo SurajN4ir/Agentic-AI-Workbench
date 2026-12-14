@@ -1,5 +1,5 @@
 import type { HealthStatus, TokenResponse, User } from '../types/auth'
-import type { AgentRunResponse, ArtifactInfo, KnowledgeDoc, SearchResult } from '../types/workbench'
+import type { AgentRunResponse, ArtifactInfo, CitationDetail, KnowledgeDoc, RouteDecision, SearchResult, ToolResultItem } from '../types/workbench'
 import type {
   BenchmarkCase,
   BenchmarkProgress,
@@ -19,15 +19,16 @@ class ApiClient {
   private token: string | null = null
 
   constructor() {
-    this.token = localStorage.getItem('sovereign_access_token')
+    this.token = sessionStorage.getItem('sovereign_access_token')
   }
 
   setToken(token: string | null): void {
     this.token = token
     if (token) {
-      localStorage.setItem('sovereign_access_token', token)
+      sessionStorage.setItem('sovereign_access_token', token)
     } else {
-      localStorage.removeItem('sovereign_access_token')
+      sessionStorage.removeItem('sovereign_access_token')
+      sessionStorage.removeItem('sovereign_refresh_token')
     }
   }
 
@@ -46,28 +47,55 @@ class ApiClient {
   }
 
   async checkHealth(): Promise<HealthStatus> {
-    const res = await fetch('/health')
-    return res.json()
+    try {
+      const res = await fetch('/health')
+      if (!res.ok) return { status: 'unreachable' }
+      return await res.json()
+    } catch {
+      return { status: 'unreachable' }
+    }
   }
 
   async checkReady(): Promise<HealthStatus> {
-    const res = await fetch('/ready')
-    return res.json()
+    try {
+      const res = await fetch('/ready')
+      if (!res.ok) return { status: 'not_ready', database: 'unreachable' }
+      return await res.json()
+    } catch {
+      return { status: 'not_ready', database: 'unreachable' }
+    }
   }
 
   async login(username: string, password: string): Promise<TokenResponse> {
-    const res = await fetch('/api/v1/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    })
+    let res: Response
+    try {
+      res = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      })
+    } catch {
+      throw new Error('Connection refused: Backend API is starting or unreachable. Please retry in a moment.')
+    }
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: 'Login failed' }))
-      throw new Error(err.detail || 'Authentication failed')
+      const err: unknown = await res.json().catch(() => null)
+      const detail =
+        typeof err === 'object' && err !== null && 'detail' in err && typeof err.detail === 'string'
+          ? err.detail
+          : null
+      if (detail) throw new Error(detail)
+      if (res.status === 401 || res.status === 403) {
+        throw new Error('Invalid username or password.')
+      }
+      if (res.status >= 500) {
+        throw new Error(`Backend service error (HTTP ${res.status}). Check that the API server is running and the frontend proxy targets it.`)
+      }
+      throw new Error(`Authentication request failed (HTTP ${res.status}).`)
     }
     const data: TokenResponse = await res.json()
     if (data.access_token) {
       this.setToken(data.access_token)
+      sessionStorage.setItem("sovereign_refresh_token", data.refresh_token)
     }
     return data
   }
@@ -83,7 +111,15 @@ class ApiClient {
   }
 
   async logout(): Promise<void> {
+    const refresh = sessionStorage.getItem('sovereign_refresh_token')
+    const headers = this.getHeaders()
     this.setToken(null)
+    if (refresh) {
+      await fetch('/api/v1/auth/logout', {
+        method: 'POST', headers, body: JSON.stringify({ refresh_token: refresh }),
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined)
+    }
   }
 
   // --- Agent Execution ---
@@ -133,8 +169,11 @@ class ApiClient {
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
+    let streamCompleted = false
+    // The event header and payload may arrive in separate network reads.
+    let currentEvent = 'message'
 
-    while (true) {
+    while (!streamCompleted) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
@@ -142,21 +181,31 @@ class ApiClient {
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
-      let currentEvent = 'message'
       for (const line of lines) {
         if (line.startsWith('event: ')) {
           currentEvent = line.slice(7).trim()
         } else if (line.startsWith('data: ')) {
           const rawData = line.slice(6).trim()
-          try {
-            const parsed = JSON.parse(rawData)
-            onEvent(currentEvent, parsed)
-          } catch {
-            onEvent(currentEvent, rawData)
+          let parsed
+          try { parsed = JSON.parse(rawData) } catch {
+            throw new Error('Invalid response from the agent stream')
           }
+          if (currentEvent === 'error') throw new Error(parsed?.error || parsed?.detail || 'The agent stream reported an error')
+          if (currentEvent === 'done' && !parsed?.response?.trim()) throw new Error('The agent returned no answer')
+          onEvent(currentEvent, parsed)
+          if (currentEvent === 'done') {
+            streamCompleted = true
+            break
+          }
+          currentEvent = 'message'
         }
       }
+      if (streamCompleted) {
+        await reader.cancel()
+        break
+      }
     }
+    if (!streamCompleted) throw new Error('The agent stream closed before returning a final result')
   }
 
   // --- Knowledge & RAG ---
@@ -381,6 +430,30 @@ class ApiClient {
     return res.blob()
   }
 
+  async generateArtifact(payload: {
+    format: 'docx' | 'xlsx' | 'pptx' | 'pdf'
+    session_id: string
+    filename: string
+    report_spec?: { chart_png?: string; title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    presentation_spec?: { chart_png?: string; title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    spreadsheet_spec?: { chart_png?: string; filename: string; sheets: Array<{ name: string; headers: string[]; rows: string[][] }> }
+  }): Promise<ArtifactInfo> {
+    const res = await fetch('/api/v1/artifacts/generate', {
+      method: 'POST',
+      headers: { ...this.getHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Artifact generation failed' }))
+    if (!res.ok) {
+      const detail = data.detail
+      const message = Array.isArray(detail)
+        ? detail.map((item: { loc?: unknown[]; msg?: string }) => `${Array.isArray(item.loc) ? item.loc.join('.') + ': ' : ''}${item.msg || JSON.stringify(item)}`).join('; ')
+        : typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : 'Artifact generation failed'
+      throw new Error(message)
+    }
+    return data
+  }
+
   // --- Benchmarks & Evaluation ---
   async getBenchmarkScenarios(): Promise<BenchmarkCase[]> {
     const res = await fetch('/api/v1/benchmarks/scenarios', {
@@ -436,6 +509,359 @@ class ApiClient {
     })
     if (!res.ok) throw new Error('Failed to fetch benchmark progress')
     return res.json()
+  }
+
+  // --- Persistent Sessions ---
+  async listSessions(limit: number = 30): Promise<Array<{
+    id: string
+    user_id: string
+    title: string
+    created_at: string
+    updated_at: string
+  }>> {
+    const res = await fetch(`/api/v1/sessions?limit=${limit}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async getSessionDetail(sessionId: string): Promise<{
+    session: { id: string; user_id: string; title: string; created_at: string; updated_at: string }
+    messages: Array<{
+      id: string
+      role: 'user' | 'assistant'
+      content: string
+      model_used?: string | null
+      duration_ms?: number | null
+      route_decision?: RouteDecision | null
+      tool_results?: ToolResultItem[] | null
+      citations?: CitationDetail[] | null
+      citations_verified?: boolean | null
+      artifacts?: ArtifactInfo[] | null
+      created_at: string
+    }>
+  }> {
+    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to load session' }))
+      throw new Error(err.detail || 'Failed to load session')
+    }
+    return res.json()
+  }
+
+  async retryIngestionJob(jobId: string): Promise<{
+    id: string
+    document_id: string | null
+    filename: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+  }> {
+    const headers: Record<string, string> = {}
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`
+    const res = await fetch(`/api/v1/knowledge/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: 'POST',
+      headers,
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to retry job' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to retry job')
+    return data
+  }
+
+  async uploadDocumentAsync(file: File, collectionId: string = 'default'): Promise<{
+    id: string
+    document_id: string | null
+    filename: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+  }> {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('collection_id', collectionId)
+    const headers: Record<string, string> = {}
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`
+    const res = await fetch('/api/v1/knowledge/upload-async', {
+      method: 'POST',
+      headers,
+      body: formData,
+    })
+    const data = await res.json().catch(() => ({ detail: 'Upload failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Upload failed')
+    return data
+  }
+
+  async getIngestionJob(jobId: string): Promise<{
+    id: string
+    document_id: string | null
+    filename: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+  }> {
+    const res = await fetch(`/api/v1/knowledge/jobs/${encodeURIComponent(jobId)}`, {
+      headers: this.getHeaders(),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to fetch job' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to fetch job')
+    return data
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) throw new Error('Failed to delete session')
+  }
+
+  // --- Human Approvals ---
+  async listApprovals(statusFilter?: 'pending' | 'approved' | 'rejected'): Promise<Array<{
+    id: string
+    session_id: string | null
+    requested_by_user_id: string
+    requested_by_username: string
+    action_type: string
+    target_resource: string
+    proposed_action: string
+    evidence_summary: string
+    citations: CitationDetail[] | null
+    artifact_filename: string | null
+    status: 'pending' | 'approved' | 'rejected'
+    reviewer_username: string | null
+    reviewer_comment: string | null
+    authorization_digest: string | null
+    created_at: string
+    decided_at: string | null
+  }>> {
+    const qs = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : ''
+    const res = await fetch(`/api/v1/approvals${qs}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) throw new Error('Failed to fetch approvals')
+    return res.json()
+  }
+
+  async createApproval(payload: {
+    session_id?: string | null
+    action_type: 'publish_engineering_assessment' | 'schedule_maintenance_inspection' | 'flag_equipment_review'
+    target_resource: string
+    proposed_action: string
+    evidence_summary: string
+    citations?: CitationDetail[] | null
+    artifact_filename?: string | null
+  }): Promise<{
+    id: string
+    status: string
+    target_resource: string
+    proposed_action: string
+  }> {
+    const res = await fetch('/api/v1/approvals', {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to submit approval' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to submit approval')
+    return data
+  }
+
+  async decideApproval(
+    approvalId: string,
+    decision: 'approved' | 'rejected',
+    comment: string = ''
+  ): Promise<{
+    id: string
+    status: 'approved' | 'rejected'
+    reviewer_username: string | null
+    reviewer_comment: string | null
+    authorization_digest: string | null
+    decided_at: string | null
+  }> {
+    const res = await fetch(`/api/v1/approvals/${encodeURIComponent(approvalId)}/decide`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ decision, comment }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Failed to record decision' }))
+    if (!res.ok) throw new Error(data.detail || 'Failed to record decision')
+    return data
+  }
+  // --- ADAMN modules ---
+  async verify2fa(tempToken: string, totpCode: string): Promise<TokenResponse> {
+    const res = await fetch('/api/v1/auth/2fa/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ temp_token: tempToken, totp_code: totpCode }),
+    })
+    const data = await res.json().catch(() => ({ detail: '2FA verification failed' }))
+    if (!res.ok) throw new Error(data.detail || '2FA verification failed')
+    if (data.access_token) {
+      this.setToken(data.access_token)
+      sessionStorage.setItem("sovereign_refresh_token", data.refresh_token)
+    }
+    return data
+  }
+
+  async dashboardSummary(): Promise<any> {
+    const res = await fetch('/api/v1/dashboard/summary', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Dashboard summary failed')
+    return res.json()
+  }
+
+  async profileDataset(file: File): Promise<any> {
+    const formData = new FormData()
+    formData.append('file', file)
+    const headers: Record<string, string> = {}
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`
+    const res = await fetch('/api/v1/analytics/profile', { method: 'POST', headers, body: formData })
+    const data = await res.json().catch(() => ({ detail: 'Dataset profiling failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Dataset profiling failed')
+    return data
+  }
+
+  async seedDemoAssets(): Promise<any> {
+    const res = await fetch('/api/v1/assets/seed-demo', { method: 'POST', headers: this.getHeaders() })
+    const data = await res.json().catch(() => ({ detail: 'Seed failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Seed failed')
+    return data
+  }
+
+  async assetRisk(assetId: string): Promise<any> {
+    const res = await fetch(`/api/v1/assets/${assetId}/risk`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Risk assessment failed')
+    return res.json()
+  }
+
+  async createInvestigation(payload: any): Promise<any> {
+    const res = await fetch('/api/v1/investigations', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Save investigation failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Save investigation failed')
+    return data
+  }
+
+  async listInvestigations(): Promise<any[]> {
+    const res = await fetch('/api/v1/investigations', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async exportInvestigationMd(invId: string): Promise<Blob> {
+    const res = await fetch(`/api/v1/investigations/${invId}/export.md`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Export failed')
+    return res.blob()
+  }
+
+  async exportInvestigation(invId: string, fmt: 'docx' | 'pdf'): Promise<Blob> {
+    const res = await fetch(`/api/v1/investigations/${invId}/export.${fmt}`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error(`Export (${fmt}) failed`)
+    return res.blob()
+  }
+
+  async verifyVisionInspection(inspectionId: string, verified: boolean): Promise<any> {
+    const res = await fetch(`/api/v1/knowledge/vision-inspections/${inspectionId}/verify`, {
+      method: 'PATCH', headers: this.getHeaders(), body: JSON.stringify({ verified }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Verification update failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Verification update failed')
+    return data
+  }
+
+  async listWorkspaces(): Promise<any[]> {
+    const res = await fetch('/api/v1/workspaces', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async createWorkspace(name: string): Promise<any> {
+    const res = await fetch('/api/v1/workspaces', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ name }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Create workspace failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Create workspace failed')
+    return data
+  }
+
+  async addWorkspaceMember(workspaceId: string, userId: string, role: string = 'member'): Promise<any> {
+    const res = await fetch(`/api/v1/workspaces/${workspaceId}/members`, {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ user_id: userId, role }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Add member failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Add member failed')
+    return data
+  }
+
+  async totpSetup(): Promise<{ provisioning_uri: string; qr_code_base64: string }> {
+    const res = await fetch('/api/v1/auth/2fa/setup', { headers: this.getHeaders() })
+    const data = await res.json().catch(() => ({ detail: '2FA setup failed' }))
+    if (!res.ok) throw new Error(data.detail || '2FA setup failed')
+    return data
+  }
+
+  async totpEnable(code: string): Promise<void> {
+    const res = await fetch('/api/v1/auth/2fa/enable', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ totp_code: code }),
+    })
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || '2FA enable failed') }
+  }
+
+  async totpDisable(code: string): Promise<void> {
+    const res = await fetch('/api/v1/auth/2fa/disable', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ totp_code: code }),
+    })
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || '2FA disable failed') }
+  }
+
+  async listVisionInspections(): Promise<any[]> {
+    const res = await fetch('/api/v1/knowledge/vision-inspections', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async modelStatus(): Promise<any> {
+    const res = await fetch('/api/v1/models/status', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Model status failed')
+    return res.json()
+  }
+
+  async unloadModel(model: string): Promise<any> {
+    const res = await fetch('/api/v1/models/unload', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ model }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Unload failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Unload failed')
+    return data
+  }
+
+  async listUsers(): Promise<User[]> {
+    const res = await fetch('/api/v1/auth/users', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Failed to list users (admin only)')
+    return res.json()
+  }
+
+  async createUser(payload: { username: string; name: string; password: string; role: string; email?: string }): Promise<User> {
+    const res = await fetch('/api/v1/auth/users', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Create user failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Create user failed')
+    return data
+  }
+
+  async setUserActive(userId: string, isActive: boolean): Promise<User> {
+    const res = await fetch(`/api/v1/auth/users/${userId}/active`, {
+      method: 'PATCH', headers: this.getHeaders(), body: JSON.stringify({ is_active: isActive }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Update user failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Update user failed')
+    return data
   }
 }
 

@@ -22,9 +22,15 @@ from app.models.base import BaseModelProvider
 from app.models.registry import get_default_provider
 from app.routing.schemas import RouteDecision
 from app.routing.service import TaskRouter
+from app.sessions.service import append_exchange, ensure_session
 from app.tools.registry import ToolRegistry, get_tool_registry
 
 logger = logging.getLogger("sovereign.agent.service")
+
+
+def _recursion_limit(max_iterations: int) -> int:
+    """Bound LangGraph scheduler steps for the request's capped ReAct loop."""
+    return min(64, max(8, max_iterations * 2 + 6))
 
 
 class AgentService:
@@ -40,6 +46,55 @@ class AgentService:
         self.tool_registry = tool_registry or get_tool_registry()
         self.task_router = task_router or TaskRouter()
 
+    @staticmethod
+    async def _load_session_history(
+        db: AsyncSession | None,
+        session_id: str,
+        user: User,
+    ) -> list[dict[str, str]]:
+        """Loads a small, ownership-checked chat history for conversational follow-ups."""
+        if db is None:
+            return []
+        from app.sessions.service import get_session_with_messages
+
+        existing = await get_session_with_messages(
+            db=db,
+            session_id=session_id,
+            user_id=user.id,
+            is_admin=(user.role == "admin"),
+        )
+        if existing is None:
+            return []
+        _, records = existing
+        history: list[dict[str, str]] = []
+        for record in records[-12:]:
+            if record.role not in {"user", "assistant"} or not record.content:
+                continue
+            content = record.content[:6000]
+            if record.role == "assistant" and isinstance(record.tool_results_json, list):
+                generated_specs = []
+                for tool_result in record.tool_results_json:
+                    if not isinstance(tool_result, dict) or tool_result.get("tool_name") != "schematic_gen":
+                        continue
+                    data = tool_result.get("data")
+                    generated_files = data.get("generated_files", []) if isinstance(data, dict) else []
+                    for filename in generated_files:
+                        if not isinstance(filename, str) or not filename.casefold().endswith(".json"):
+                            continue
+                        try:
+                            from app.tools.interface import validate_workspace_path
+
+                            spec_path = validate_workspace_path(filename, session_id, create_parents=False)
+                            spec_text = spec_path.read_text(encoding="utf-8")
+                            if len(spec_text) <= 24000:
+                                generated_specs.append((filename, spec_text))
+                        except (OSError, ValueError, PermissionError):
+                            logger.warning("Skipping unavailable prior diagram spec '%s'", filename)
+                for filename, spec_text in generated_specs:
+                    content += f"\n\nPrior diagram source ({filename}) for a requested follow-up:\n{spec_text}"
+            history.append({"role": record.role, "content": content})
+        return history
+
     async def run(
         self,
         request: AgentRunRequest,
@@ -49,6 +104,15 @@ class AgentService:
         """Executes a complete agent task run and returns structured results."""
         start_time = time.perf_counter()
         session_id = request.session_id or str(uuid.uuid4())
+        if db is not None:
+            await ensure_session(
+                db=db,
+                session_id=session_id,
+                user_id=user.id,
+                title=request.prompt[:60],
+                is_admin=(user.role == "admin"),
+            )
+        history = await self._load_session_history(db, session_id, user)
 
         builder = AgentGraphBuilder(
             provider=self.provider,
@@ -62,6 +126,7 @@ class AgentService:
         route_decision = {"role": request.role_override} if request.role_override else None
 
         initial_state: WorkbenchState = {
+            "investigation_only": request.investigation_only,
             "session_id": session_id,
             "user_id": str(user.id),
             "user_role": user.role,
@@ -73,6 +138,7 @@ class AgentService:
             "iteration_count": 0,
             "status": "initialized",
             "messages": [],
+            "history": history,
             "tool_calls": [],
             "tool_results": [],
             "thinking_trace": [],
@@ -80,7 +146,13 @@ class AgentService:
         }
 
         try:
-            final_state = await graph.ainvoke(initial_state)
+            # Each bounded tool cycle visits a reasoning node and a tool/retry
+            # node; leave room for routing and synthesis while keeping a hard cap.
+            recursion_limit = _recursion_limit(request.max_iterations)
+            final_state = await graph.ainvoke(
+                initial_state,
+                config={"recursion_limit": recursion_limit},
+            )
         except Exception as exc:
             logger.exception("Agent graph execution failed: %s", exc)
             duration_ms = (time.perf_counter() - start_time) * 1000
@@ -115,9 +187,24 @@ class AgentService:
         val_result = citation_validator.validate(raw_response, tool_results)
         model_validation = val_result
         evidence_fallback_used = False
-        if not val_result.is_valid:
-            excerpt = citation_validator.build_retrieved_excerpt(request.prompt, tool_results)
-            if excerpt:
+        has_supported_citation = any(d.status.value == "SUPPORTED" for d in val_result.details)
+        if not val_result.is_valid and not has_supported_citation and final_state.get("status") not in {"failed", "error"}:
+            table_answer = citation_validator.build_tabular_extreme_answer(request.prompt, tool_results)
+            if table_answer:
+                table_validation = citation_validator.validate(table_answer, tool_results)
+                if table_validation.is_valid:
+                    raw_response = table_answer
+                    val_result = table_validation
+                    evidence_fallback_used = True
+            excerpt = None if evidence_fallback_used else citation_validator.build_retrieved_excerpt(request.prompt, tool_results)
+            if not evidence_fallback_used and excerpt is None and any(
+                kw in request.prompt.casefold()
+                for kw in ("summarize", "summary", "key findings", "overview", "highlights")
+            ):
+                excerpt = citation_validator.build_retrieved_excerpt(
+                    request.prompt, tool_results, minimum_overlap=0.0
+                )
+            if excerpt and not evidence_fallback_used:
                 excerpt_text, excerpt_source = excerpt
                 fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
                 fallback_validation = citation_validator.validate(fallback_response, tool_results)
@@ -125,7 +212,11 @@ class AgentService:
                     raw_response = fallback_response
                     val_result = fallback_validation
                     evidence_fallback_used = True
-        final_response_text = val_result.sanitized_response if not val_result.is_valid else raw_response
+        final_response_text = (
+            raw_response
+            if final_state.get("status") in {"failed", "error"}
+            else val_result.sanitized_response if not val_result.is_valid else raw_response
+        )
 
         citation_details = [
             CitationDetail(
@@ -196,6 +287,21 @@ class AgentService:
                     },
                     summary=f"Citation validation: {len(val_result.verified_citations)} verified, {len(val_result.ungrounded_citations)} flagged",
                 )
+            await append_exchange(
+                db=db,
+                session_id=session_id,
+                user_id=user.id,
+                is_admin=(user.role == "admin"),
+                user_prompt=request.prompt,
+                assistant_response=final_response_text,
+                model_used=final_state.get("model_tag", "llama3.2:latest"),
+                duration_ms=round(duration_ms, 2),
+                route_decision=typed_decision.model_dump() if hasattr(typed_decision, "model_dump") else None,
+                tool_results=tool_results,
+                citations=[c.model_dump() for c in citation_details],
+                citations_verified=citations_verified_flag,
+                artifacts=artifacts,
+            )
 
         return AgentRunResponse(
             session_id=session_id,
@@ -234,6 +340,15 @@ class AgentService:
         """
         start_time = time.perf_counter()
         session_id = request.session_id or str(uuid.uuid4())
+        if db is not None:
+            await ensure_session(
+                db=db,
+                session_id=session_id,
+                user_id=user.id,
+                title=request.prompt[:60],
+                is_admin=(user.role == "admin"),
+            )
+        history = await self._load_session_history(db, session_id, user)
 
         yield {
             "event": "status",
@@ -252,6 +367,7 @@ class AgentService:
         route_decision = {"role": request.role_override} if request.role_override else None
 
         initial_state: WorkbenchState = {
+            "investigation_only": request.investigation_only,
             "session_id": session_id,
             "user_id": str(user.id),
             "user_role": user.role,
@@ -263,6 +379,7 @@ class AgentService:
             "iteration_count": 0,
             "status": "initialized",
             "messages": [],
+            "history": history,
             "tool_calls": [],
             "tool_results": [],
             "thinking_trace": [],
@@ -273,7 +390,12 @@ class AgentService:
         last_tool_result_count = 0
         all_tool_results: list[dict[str, Any]] = []
 
-        async for chunk in graph.astream(initial_state, stream_mode="updates"):
+        recursion_limit = _recursion_limit(request.max_iterations)
+        async for chunk in graph.astream(
+            initial_state,
+            config={"recursion_limit": recursion_limit},
+            stream_mode="updates",
+        ):
             for node_name, node_update in chunk.items():
                 if node_name == "route_node":
                     yield {
@@ -324,10 +446,25 @@ class AgentService:
                     val_res = CitationValidator().validate(raw_res, all_tool_results)
                     model_validation = val_res
                     evidence_fallback_used = False
-                    if not val_res.is_valid:
+                    has_supported_citation = any(d.status.value == "SUPPORTED" for d in val_res.details)
+                    if not val_res.is_valid and not has_supported_citation and node_update.get("status") not in {"failed", "error"}:
                         validator = CitationValidator()
-                        excerpt = validator.build_retrieved_excerpt(request.prompt, all_tool_results)
-                        if excerpt:
+                        table_answer = validator.build_tabular_extreme_answer(request.prompt, all_tool_results)
+                        if table_answer:
+                            table_validation = validator.validate(table_answer, all_tool_results)
+                            if table_validation.is_valid:
+                                raw_res = table_answer
+                                val_res = table_validation
+                                evidence_fallback_used = True
+                        excerpt = None if evidence_fallback_used else validator.build_retrieved_excerpt(request.prompt, all_tool_results)
+                        if not evidence_fallback_used and excerpt is None and any(
+                            kw in request.prompt.casefold()
+                            for kw in ("summarize", "summary", "key findings", "overview", "highlights")
+                        ):
+                            excerpt = validator.build_retrieved_excerpt(
+                                request.prompt, all_tool_results, minimum_overlap=0.0
+                            )
+                        if excerpt and not evidence_fallback_used:
                             excerpt_text, excerpt_source = excerpt
                             fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
                             fallback_validation = validator.validate(fallback_response, all_tool_results)
@@ -335,7 +472,11 @@ class AgentService:
                                 raw_res = fallback_response
                                 val_res = fallback_validation
                                 evidence_fallback_used = True
-                    final_text = val_res.sanitized_response if not val_res.is_valid else raw_res
+                    final_text = (
+                        raw_res
+                        if node_update.get("status") in {"failed", "error"}
+                        else val_res.sanitized_response if not val_res.is_valid else raw_res
+                    )
                     stream_details = [
                         {
                             "citation_text": d.citation_text,
@@ -360,11 +501,27 @@ class AgentService:
                         for d in val_res.details
                         if d.status.value == "SUPPORTED"
                     ]
+                    if db is not None:
+                        await append_exchange(
+                            db=db,
+                            session_id=session_id,
+                            user_id=user.id,
+                            is_admin=(user.role == "admin"),
+                            user_prompt=request.prompt,
+                            assistant_response=final_text,
+                            model_used=node_update.get("model_tag") or "llama3.2:latest",
+                            duration_ms=round(duration_ms, 2),
+                            tool_results=all_tool_results,
+                            citations=stream_details,
+                            citations_verified=val_res.is_valid,
+                            artifacts=node_update.get("artifacts", []),
+                        )
                     yield {
                         "event": "done",
                         "data": {
                             "response": final_text,
                             "status": node_update.get("status"),
+                            "model_used": node_update.get("model_tag") or "llama3.2:latest",
                             "duration_ms": round(duration_ms, 2),
                             "citations_verified": val_res.is_valid,
                             "verified_citations": val_res.verified_citations,

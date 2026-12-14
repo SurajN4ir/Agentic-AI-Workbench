@@ -423,3 +423,146 @@ def test_uncited_claim_is_removed_even_when_another_sentence_has_valid_source():
     assert "Pump pressure is 150 PSI" in result.sanitized_response
     assert "The maintenance interval is monthly" not in result.sanitized_response
 
+
+# ── Unit-Aware Grounding Tests ────────────────────────────────────────────────
+
+
+def _rag_result(source: str, content: str, page: int = 1) -> list[dict]:
+    return [{"tool_name": "rag_search", "data": {"results": [{"source": source, "page": page, "content": content}]}}]
+
+
+def test_cross_unit_equivalences_all_five_families():
+    v = CitationValidator()
+
+    # Pressure: 150 psi ~= 10 bar (1 sig-fig-ceiling 5%) and 10.34 bar (exact 4-digit)
+    r1 = v.validate(
+        "Operating pressure is 10 bar [Source: spec.txt].",
+        _rag_result("spec.txt", "Operating pressure is 150 psi."),
+    )
+    assert r1.is_valid is True
+
+    r2 = v.validate(
+        "Operating pressure is 10.34 bar [Source: spec.txt].",
+        _rag_result("spec.txt", "Operating pressure is 150 psi."),
+    )
+    assert r2.is_valid is True
+
+    # Pressure tighter precision rejects 10.30 bar against 150 psi (10.342 bar)
+    r2_bad = v.validate(
+        "Operating pressure is 10.30 bar [Source: spec.txt].",
+        _rag_result("spec.txt", "Operating pressure is 150 psi."),
+    )
+    assert r2_bad.is_valid is False
+    assert r2_bad.details[0].status == CitationSupportStatus.UNSUPPORTED_NUMERIC
+
+    # Temperature: 85 deg C == 185 deg F
+    r3 = v.validate(
+        "Bearing temperature limit is 185 deg F [Source: spec.txt].",
+        _rag_result("spec.txt", "Bearing temperature limit is 85 deg C."),
+    )
+    assert r3.is_valid is True
+
+    # Torque: 450 Nm == 331.9 ft-lb
+    r4 = v.validate(
+        "Casing stud torque is 331.9 ft-lb [Source: spec.txt].",
+        _rag_result("spec.txt", "Casing stud torque is 450 Nm."),
+    )
+    assert r4.is_valid is True
+
+    # Speed/Frequency: 3600 RPM == 60 Hz
+    r5 = v.validate(
+        "Turbine speed frequency is 60 Hz [Source: spec.txt].",
+        _rag_result("spec.txt", "Turbine speed is 3600 RPM."),
+    )
+    assert r5.is_valid is True
+
+    # Flow: 100 GPM == 378.5 L/min
+    r6 = v.validate(
+        "Pump flow rate is 378.5 L/min [Source: spec.txt].",
+        _rag_result("spec.txt", "Pump flow rate is 100 GPM."),
+    )
+    assert r6.is_valid is True
+
+
+def test_temperature_absolute_tolerance_rejects_90_vs_85_degc():
+    v = CitationValidator()
+    res = v.validate(
+        "Bearing temperature is 90 degC [Source: manual.txt].",
+        _rag_result("manual.txt", "Bearing temperature is 85 degC."),
+    )
+    assert res.is_valid is False
+    assert res.details[0].status == CitationSupportStatus.UNSUPPORTED_NUMERIC
+
+
+def test_unit_mismatch_same_number_different_unit_rejected():
+    v = CitationValidator()
+
+    r_press = v.validate(
+        "Operating pressure is 150 bar [Source: spec.txt].",
+        _rag_result("spec.txt", "Operating pressure is 150 psi."),
+    )
+    assert r_press.is_valid is False
+    assert r_press.details[0].status == CitationSupportStatus.UNIT_MISMATCH
+
+    r_temp = v.validate(
+        "Operating temperature is 85 °F [Source: spec.txt].",
+        _rag_result("spec.txt", "Operating temperature is 85 °C."),
+    )
+    assert r_temp.is_valid is False
+    assert r_temp.details[0].status == CitationSupportStatus.UNIT_MISMATCH
+
+    r_cross_family = v.validate(
+        "Operating speed is 150 RPM [Source: spec.txt].",
+        _rag_result("spec.txt", "Operating pressure is 150 psi."),
+    )
+    assert r_cross_family.is_valid is False
+    assert r_cross_family.details[0].status == CitationSupportStatus.UNIT_MISMATCH
+
+
+def test_unit_ambiguity_non_units_not_parsed():
+    v = CitationValidator()
+    for text in (
+        "Use Grade C steel.",
+        "Motor has Class F insulation.",
+        "Calculate the K-factor for the valve.",
+        "Install a Type K thermocouple.",
+        "Apply 20 K-factor correction.",
+        "Set value to 100 C without degree sign.",
+    ):
+        assert v.extract_quantities(text) == [], f"Unexpected quantity parsed in: {text}"
+
+    # Bare K/C/F directly attached to number IS parsed
+    assert len(v.extract_quantities("Temperature is 300K.")) == 1
+    assert len(v.extract_quantities("Temperature is 85C.")) == 1
+    assert len(v.extract_quantities("Temperature is 185F.")) == 1
+
+
+def test_negatives_commas_and_scientific_notation():
+    v = CitationValidator()
+
+    # Negative temperature: -10 °C == 14 °F, != 10 °C
+    r_neg_ok = v.validate(
+        "Ambient rating is 14 °F [Source: spec.txt].",
+        _rag_result("spec.txt", "Ambient rating is -10 °C."),
+    )
+    assert r_neg_ok.is_valid is True
+
+    r_neg_bad = v.validate(
+        "Ambient rating is 10 °C [Source: spec.txt].",
+        _rag_result("spec.txt", "Ambient rating is -10 °C."),
+    )
+    assert r_neg_bad.is_valid is False
+
+    # Comma-grouped: 8,000 RPM == 8000 RPM
+    r_comma = v.validate(
+        "Rotor speed limit is 8,000 RPM [Source: spec.txt].",
+        _rag_result("spec.txt", "Rotor speed limit is 8000 RPM."),
+    )
+    assert r_comma.is_valid is True
+
+    # Scientific notation: 1.5e-3 MPa == 1.5 kPa
+    r_sci = v.validate(
+        "Differential pressure is 1.5e-3 MPa [Source: spec.txt].",
+        _rag_result("spec.txt", "Differential pressure is 1.5 kPa."),
+    )
+    assert r_sci.is_valid is True

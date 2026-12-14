@@ -49,6 +49,7 @@ class TestDatasetSchemaAndFixtureIntegrity:
             "routing_suite",
             "retrieval_suite",
             "grounding_suite",
+            "unit_grounding_suite",
             "tool_suite",
         }
 
@@ -57,6 +58,7 @@ class TestDatasetSchemaAndFixtureIntegrity:
         assert "routing_ground_truth" in ground_truth
         assert "retrieval_ground_truth" in ground_truth
         assert "grounding_ground_truth" in ground_truth
+        assert "unit_grounding_ground_truth" in ground_truth
         assert "tool_ground_truth" in ground_truth
 
     def test_all_ocr_fixtures_exist_and_readable(self, ground_truth: dict[str, Any]) -> None:
@@ -114,6 +116,12 @@ class TestDatasetSchemaAndFixtureIntegrity:
         grounding_gt_ids = {g["id"] for g in ground_truth["grounding_ground_truth"]}
         for gc in grounding_cases:
             assert gc["ground_truth_id"] in grounding_gt_ids
+
+        # 4b. Unit-aware grounding claims
+        unit_cases = eval_dataset["test_suites"]["unit_grounding_suite"]["test_cases"]
+        unit_gt_ids = {g["id"] for g in ground_truth["unit_grounding_ground_truth"]}
+        for uc in unit_cases:
+            assert uc["ground_truth_id"] in unit_gt_ids
 
         # 5. Tool tasks
         tool_tasks = eval_dataset["test_suites"]["tool_suite"]["math_tasks"]

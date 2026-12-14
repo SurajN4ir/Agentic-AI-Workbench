@@ -1,0 +1,3 @@
+# Optional CPU runtime tested on Windows/Python 3.11; use a separately verified CUDA wheel when required.
+paddlepaddle==3.2.2
+paddleocr==3.7.0

@@ -129,6 +129,11 @@ class TestRunnerAndCLI:
         gr = grounding["grounding_report"]
         assert "hallucination_detection_rate" in gr
         assert "false_acceptance_rate" in gr
+        assert not all(
+            case["audit_statuses"] == ["EMPTY_RETRIEVAL"]
+            for case in grounding["cases"]
+        ), "Grounding suite returned EMPTY_RETRIEVAL for every case (tool-result schema mismatch)"
+        assert gr["true_grounded"] > 0
 
         # Verify tools metrics
         tools = results["tool_suite"]

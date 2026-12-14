@@ -1,18 +1,9 @@
 """
-app/network/offline_guard.py — Strict Offline Mode Enforcement
-==============================================================
-When STRICT_OFFLINE=true, this module:
-  1. Installs a urllib opener that blocks all external HTTP/HTTPS calls at the
-     Python application level.
-  2. Emits an audit event (and raises) on any blocked attempt.
-  3. Provides an allowlist for localhost/loopback connections (Postgres, Ollama).
+Legacy urllib-only egress helper; application startup does not install it.
 
-Limitations (documented):
-  - This is an application-level guard. It does not prevent OS-level TCP connections
-    made by subprocesses or native extensions.
-  - For true network isolation, combine with Docker network=none or OS-level firewall
-    rules (iptables/netfilter on Linux, Windows Firewall on Windows).
-  - Test with test_offline_guard.py to verify behavior.
+When explicitly installed, it wraps urllib requests only. It does not intercept
+HTTPX, raw sockets, subprocesses, native extensions, or host network traffic.
+It is not an application-wide or host-level network isolation control.
 """
 
 import logging
@@ -82,8 +73,9 @@ _guard_installed = False
 
 def install_offline_guard() -> None:
     """
-    Install the application-level offline guard.
-    Call once at startup when STRICT_OFFLINE=true.
+    Install the urllib-only helper for the current Python process.
+
+    This does not provide application-wide or host-level network isolation.
     """
     global _guard_installed
     if _guard_installed:
@@ -92,7 +84,6 @@ def install_offline_guard() -> None:
     urllib.request.install_opener(opener)
     _guard_installed = True
     logger.warning(
-        "Strict offline guard installed. All outbound HTTP/HTTPS requests to "
-        "non-loopback addresses will be blocked at the application level. "
-        "Note: OS-level firewall rules are required for full network isolation."
+        "urllib-only egress helper installed; HTTPX, sockets, subprocesses, and "
+        "native extensions are not covered. Use independently verified OS controls."
     )

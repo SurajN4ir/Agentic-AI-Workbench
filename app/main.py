@@ -16,8 +16,9 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, Request, Response, status
+from fastapi import Depends, FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,13 +27,26 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app.agent.router import router as agent_router
+from app.analytics.router import router as analytics_router
+from app.approvals.router import router as approvals_router
 from app.artifacts.router import router as artifacts_router
+from app.assets.router import router as assets_router
+from app.audit.router import router as audit_router
 from app.benchmarks.router import router as benchmarks_router
 from app.config import get_settings
+from app.dashboard.router import router as dashboard_router
 from app.database import check_database_health, engine, init_db
+from app.identity.admin_router import router as admin_users_router
+from app.identity.dependencies import get_current_user
 from app.identity.router import router as auth_router
+from app.integrations.router import router as integrations_router
+from app.investigations.router import router as investigations_router
 from app.knowledge.router import router as knowledge_router
+from app.models.router import router as model_ops_router
 from app.routing.router import router as routing_router
+from app.security_lab.router import router as security_lab_router
+from app.sessions.router import router as sessions_router
+from app.tenancy.router import router as tenancy_router
 from app.tools.router import router as tools_router
 
 # ─── Logging setup ───────────────────────────────────────────────────────────
@@ -56,15 +70,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Verify DB connectivity on startup — fail fast if misconfigured
     db_ok = await check_database_health()
     if not db_ok:
+        if settings.app_env == "production":
+            raise RuntimeError("Production database failed its startup check.")
         logger.error("Database health check failed on startup. Check database configuration.")
     else:
         try:
             await init_db()
         except Exception as e:
+            if settings.app_env == "production":
+                raise
             logger.warning("Auto schema init notice: %s", e)
 
     if settings.strict_offline:
-        logger.warning("STRICT_OFFLINE mode is ENABLED. All external network access is blocked.")
+        logger.warning(
+            "STRICT_OFFLINE is set, but this setting does not install an application-wide or host egress policy. "
+            "Do not rely on it for network isolation; enforce and verify controls outside the application."
+        )
 
     logger.info("Startup complete.")
     yield
@@ -136,6 +157,18 @@ def create_app() -> FastAPI:
     app.include_router(agent_router, prefix="/api/v1")
     app.include_router(artifacts_router, prefix="/api/v1")
     app.include_router(benchmarks_router, prefix="/api/v1")
+    app.include_router(integrations_router, prefix="/api/v1")
+    app.include_router(security_lab_router, prefix="/api/v1")
+    app.include_router(audit_router, prefix="/api/v1")
+    app.include_router(sessions_router, prefix="/api/v1")
+    app.include_router(approvals_router, prefix="/api/v1")
+    app.include_router(assets_router, prefix="/api/v1")
+    app.include_router(analytics_router, prefix="/api/v1")
+    app.include_router(investigations_router, prefix="/api/v1")
+    app.include_router(dashboard_router, prefix="/api/v1")
+    app.include_router(model_ops_router, prefix="/api/v1")
+    app.include_router(admin_users_router, prefix="/api/v1")
+    app.include_router(tenancy_router, prefix="/api/v1")
 
 
 
@@ -152,15 +185,59 @@ def create_app() -> FastAPI:
     async def ready() -> Response:
         """
         Readiness probe. Returns 200 only if the database is reachable.
-        Returns 503 if the DB is down.
+        Returns 503 if the DB is down. Also probes local Ollama status.
         """
         db_ok = await check_database_health()
+        ollama_ok = False
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=1.0) as client:
+                res = await client.get(f"{get_settings().ollama_base_url}/api/tags")
+                ollama_ok = (res.status_code == 200)
+        except Exception:
+            ollama_ok = False
+
+        status_data = {
+            "status": "ready" if db_ok else "not_ready",
+            "database": "ok" if db_ok else "unreachable",
+            "ollama": "ok" if ollama_ok else "unreachable",
+        }
         if db_ok:
-            return JSONResponse({"status": "ready", "database": "ok"})
+            return JSONResponse(status_data)
         return JSONResponse(
-            {"status": "not_ready", "database": "unreachable"},
+            status_data,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         )
+
+    @app.get("/api/v1/models/lifecycle", tags=["Models"])
+    async def model_lifecycle_status(
+        _user: Any = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Returns GPU VRAM telemetry, loaded Ollama models (/api/ps), and active inference counts."""
+        from app.models.lifecycle import get_model_lifecycle_manager
+
+        mgr = get_model_lifecycle_manager()
+        gpu = await mgr.get_gpu_memory()
+        loaded = await mgr.list_loaded_models(get_settings().ollama_base_url)
+        return {
+            "gpu": {
+                "total_mb": gpu.total_mb,
+                "used_mb": gpu.used_mb,
+                "free_mb": gpu.free_mb,
+                "source": gpu.source,
+            },
+            "loaded_models": [
+                {
+                    "name": m.name,
+                    "size_bytes": m.size_bytes,
+                    "size_vram_bytes": m.size_vram_bytes,
+                    "expires_at": m.expires_at,
+                }
+                for m in loaded
+            ],
+            "active_inference": mgr.active_models(),
+            "single_heavy_model": mgr.single_heavy_model,
+        }
 
     # ─── Mount Frontend Static Build (SPA) ───────────────────────────
     frontend_dist = Path("frontend/dist")
@@ -170,9 +247,6 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def serve_spa(full_path: str) -> Response:
-            target = frontend_dist / full_path
-            if full_path and target.is_file():
-                return FileResponse(target)
             if full_path.startswith("api/") or full_path in ("health", "ready", "docs", "redoc", "openapi.json"):
                 return JSONResponse({"detail": "Not Found"}, status_code=404)
             return FileResponse(frontend_dist / "index.html")

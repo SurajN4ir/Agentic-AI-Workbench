@@ -17,6 +17,17 @@ from tests.conftest import auth_headers
 
 
 class TestToolRegistry:
+    def test_production_sandbox_disabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.config import get_settings
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "app_env", "production")
+        monkeypatch.setattr(settings, "sandbox_enabled", None)
+        registry = ToolRegistry()
+        assert registry.get_tool("code_sandbox") is None
+        assert registry.get_tool("math_eval") is not None
+        assert "code_sandbox" not in {t["name"] for t in registry.list_tools_for_role("admin")}
+
     @pytest.fixture
     def registry(self) -> ToolRegistry:
         return get_tool_registry()
@@ -33,6 +44,26 @@ class TestToolRegistry:
 
         analyst_tools = [t["name"] for t in registry.list_tools_for_role("analyst")]
         assert "code_sandbox" in analyst_tools
+
+    @pytest.mark.asyncio
+    async def test_rag_search_keeps_minimum_evidence_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.knowledge.service import KnowledgeService
+
+        observed: list[tuple[int, str]] = []
+
+        async def fake_search(self, *, db, query, top_k, collection_id, user_id=None, min_similarity=0.35):
+            observed.append((top_k, query))
+            return []
+
+        monkeypatch.setattr(KnowledgeService, "search", fake_search)
+        result = await ToolRegistry()._execute_rag_search(
+            {"query": "NS-P101", "top_k": 1},
+            session_id="synthetic-rag-context",
+            db=object(),  # type: ignore[arg-type]
+        )
+
+        assert observed == [(3, "NS-P101")]
+        assert result.status == ToolStatus.SUCCESS
 
     @pytest.mark.asyncio
     async def test_rbac_denies_unauthorized_tool_execution(

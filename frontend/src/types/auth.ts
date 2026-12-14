@@ -22,4 +22,5 @@ export interface TokenResponse {
 export interface HealthStatus {
   status: string
   database?: string
+  ollama?: string
 }

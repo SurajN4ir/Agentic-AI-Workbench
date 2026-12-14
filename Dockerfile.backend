@@ -22,13 +22,16 @@ COPY app/ ./app/
 COPY alembic/ ./alembic/
 COPY alembic.ini .
 COPY models_config.json .
-COPY eval/ ./eval/
-COPY scripts/ ./scripts/
+COPY eval/*.py ./eval/
+COPY eval/dataset/*.json ./eval/dataset/
+COPY eval/fixtures/ ./eval/fixtures/
+COPY scripts/*.py ./scripts/
 
 # Create non-root user with dedicated workspaces
 RUN useradd -m -u 1000 sovereign && \
     mkdir -p /app/workspace /app/uploads /app/artifacts && \
-    chown -R sovereign:sovereign /app
+    mkdir -p /app/eval/reports /app/eval/.security-lab-runtime && \
+    chown -R sovereign:sovereign /app/workspace /app/uploads /app/artifacts /app/eval/reports /app/eval/.security-lab-runtime
 
 USER sovereign
 
@@ -38,4 +41,4 @@ HEALTHCHECK --interval=10s --timeout=5s --retries=5 \
   CMD curl -sf http://localhost:8000/health || exit 1
 
 # Run database migrations before launching uvicorn
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"]

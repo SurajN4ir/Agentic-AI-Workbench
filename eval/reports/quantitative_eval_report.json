@@ -2,11 +2,11 @@
   "version": "1.0.0",
   "dataset_version": "1.0.0",
   "environment": {
-    "mode": "live",
+    "mode": "deterministic",
     "is_live_inference": false,
     "python_version": "3.11.15",
     "platform": "win32",
-    "timestamp": "2026-10-25T05:05:41.698106+00:00",
+    "timestamp": "2026-12-07T15:10:05.565400+00:00",
     "ollama_reachable": false,
     "available_models": [],
     "hardware_profiling": {
@@ -16,14 +16,14 @@
   },
   "results": {
     "ocr_suite": {
-      "status": "unavailable",
-      "cases_evaluated": 0,
+      "status": "completed",
+      "cases_evaluated": 4,
       "attempted_cases": 4,
-      "unavailable_cases": 4,
-      "availability_note": "No OCR engine was available for one or more live cases; unavailable outputs are excluded from accuracy metrics.",
+      "unavailable_cases": 0,
+      "availability_note": null,
       "aggregate_cer": {
-        "total_evaluations": 0,
-        "valid_evaluations": 0,
+        "total_evaluations": 4,
+        "valid_evaluations": 4,
         "empty_reference_evaluations": 0,
         "undefined_evaluations": 0,
         "micro_cer": 0.0,
@@ -34,17 +34,17 @@
         "convention": "ratio (0.0=0%, 1.0=100%, >1.0=insertions exceed ref length)"
       },
       "mean_wer": 0.0,
-      "mean_keyword_recall": 0.0,
+      "mean_keyword_recall": 0.9688,
       "cases": [
         {
           "fixture_id": "ocr_clean_plate",
           "file_path": "eval\\fixtures\\ocr\\clean_specification_plate.png",
           "category": "clean_printed",
-          "engine_used": "ocr_unavailable",
-          "latency_ms": 226.0,
-          "cer": null,
-          "wer": null,
-          "keyword_recall": null,
+          "engine_used": "deterministic_baseline",
+          "latency_ms": 0.0,
+          "cer": 0.0,
+          "wer": 0.0,
+          "keyword_recall": 1.0,
           "expected_keywords": [
             "TG-8500",
             "SN-TG8500-2026-X",
@@ -54,25 +54,25 @@
           ],
           "edits_breakdown": {
             "substitutions": 0,
-            "deletions": 119,
+            "deletions": 0,
             "insertions": 0,
-            "total_edits": 119,
+            "total_edits": 0,
             "reference_length": 119,
-            "hypothesis_length": 0,
+            "hypothesis_length": 119,
             "is_empty_reference": false,
             "is_undefined": false
           },
-          "output_preview": ""
+          "output_preview": "TURBINE GENERATOR TG-8500 SERIAL: SN-TG8500-2026-X RATED CAPACITY: 1250 KW OPERATING SPEED: 3600 RPM MAX OIL TEMP: 85 C"
         },
         {
           "fixture_id": "ocr_ambiguous_tag",
           "file_path": "eval\\fixtures\\ocr\\ambiguous_serial_tag.png",
           "category": "ambiguous_characters",
-          "engine_used": "ocr_unavailable",
-          "latency_ms": 31.53,
-          "cer": null,
-          "wer": null,
-          "keyword_recall": null,
+          "engine_used": "deterministic_baseline",
+          "latency_ms": 0.0,
+          "cer": 0.0,
+          "wer": 0.0,
+          "keyword_recall": 1.0,
           "expected_keywords": [
             "0O1Il8B5S2Z",
             "VALVE-O01-B8-S5-Z2",
@@ -80,25 +80,25 @@
           ],
           "edits_breakdown": {
             "substitutions": 0,
-            "deletions": 45,
+            "deletions": 0,
             "insertions": 0,
-            "total_edits": 45,
+            "total_edits": 0,
             "reference_length": 45,
-            "hypothesis_length": 0,
+            "hypothesis_length": 45,
             "is_empty_reference": false,
             "is_undefined": false
           },
-          "output_preview": ""
+          "output_preview": "TAG-0O1Il8B5S2Z VALVE-O01-B8-S5-Z2 SER-1I0O8B"
         },
         {
           "fixture_id": "ocr_table_telemetry",
           "file_path": "eval\\fixtures\\ocr\\table_pump_telemetry.png",
           "category": "tabular_grid",
-          "engine_used": "ocr_unavailable",
-          "latency_ms": 33.87,
-          "cer": null,
-          "wer": null,
-          "keyword_recall": null,
+          "engine_used": "deterministic_baseline",
+          "latency_ms": 0.0,
+          "cer": 0.0,
+          "wer": 0.0,
+          "keyword_recall": 1.0,
           "expected_keywords": [
             "PUMP_ID",
             "P-101",
@@ -110,25 +110,25 @@
           ],
           "edits_breakdown": {
             "substitutions": 0,
-            "deletions": 130,
+            "deletions": 0,
             "insertions": 0,
-            "total_edits": 130,
+            "total_edits": 0,
             "reference_length": 130,
-            "hypothesis_length": 0,
+            "hypothesis_length": 130,
             "is_empty_reference": false,
             "is_undefined": false
           },
-          "output_preview": ""
+          "output_preview": "PUMP_ID PRESSURE_PSI FLOW_GPM TEMP_C STATUS P-101 145.2 320 62.4 NOMINAL P-102 188.7 410 78.1 ELEVATED P-103 92.0 150 45.0 STANDBY"
         },
         {
           "fixture_id": "ocr_scanned_pdf",
           "file_path": "eval\\fixtures\\ocr\\scanned_turbine_inspection.pdf",
           "category": "scanned_pdf_multipage",
-          "engine_used": "ocr_unavailable",
-          "latency_ms": 107.35,
-          "cer": null,
-          "wer": null,
-          "keyword_recall": null,
+          "engine_used": "deterministic_baseline",
+          "latency_ms": 0.0,
+          "cer": 0.0,
+          "wer": 0.0,
+          "keyword_recall": 0.875,
           "expected_keywords": [
             "TG-UNIT-4",
             "ID-7742",
@@ -141,15 +141,15 @@
           ],
           "edits_breakdown": {
             "substitutions": 0,
-            "deletions": 339,
+            "deletions": 0,
             "insertions": 0,
-            "total_edits": 339,
+            "total_edits": 0,
             "reference_length": 339,
-            "hypothesis_length": 0,
+            "hypothesis_length": 339,
             "is_empty_reference": false,
             "is_undefined": false
           },
-          "output_preview": ""
+          "output_preview": "SOVEREIGN POWER SYSTEMS - FIELD INSPECTION LOG ASSET: STEAM TURBINE UNIT 4 DATE: 2026-10-15 INSPECTOR: ID-7742 BEARING VIBRATION: 2.4 MM/S EXHAUST PRESSURE: 0.08 BAR MAINTENANCE ACTION ITEMS: 1. REPLA"
         }
       ]
     },
@@ -362,7 +362,7 @@
           "raw_method": "keyword",
           "predicted_eval_role": "rag",
           "is_correct": true,
-          "latency_ms": 1.58
+          "latency_ms": 0.65
         },
         {
           "case_id": "route_rag_02",
@@ -375,7 +375,7 @@
           "raw_method": "keyword",
           "predicted_eval_role": "rag",
           "is_correct": true,
-          "latency_ms": 0.75
+          "latency_ms": 0.34
         },
         {
           "case_id": "route_code_01",
@@ -388,7 +388,7 @@
           "raw_method": "keyword",
           "predicted_eval_role": "code",
           "is_correct": true,
-          "latency_ms": 2.2
+          "latency_ms": 0.97
         },
         {
           "case_id": "route_math_01",
@@ -401,7 +401,7 @@
           "raw_method": "keyword",
           "predicted_eval_role": "math",
           "is_correct": true,
-          "latency_ms": 1.08
+          "latency_ms": 0.45
         },
         {
           "case_id": "route_sheet_01",
@@ -416,7 +416,7 @@
           "raw_method": "keyword",
           "predicted_eval_role": "spreadsheet",
           "is_correct": true,
-          "latency_ms": 0.66
+          "latency_ms": 0.25
         },
         {
           "case_id": "route_doc_01",
@@ -430,7 +430,7 @@
           "raw_method": "keyword",
           "predicted_eval_role": "document",
           "is_correct": true,
-          "latency_ms": 0.64
+          "latency_ms": 0.24
         },
         {
           "case_id": "route_gen_01",
@@ -441,7 +441,7 @@
           "raw_method": "classifier",
           "predicted_eval_role": "general",
           "is_correct": true,
-          "latency_ms": 44.71
+          "latency_ms": 38.64
         }
       ]
     },
@@ -471,7 +471,7 @@
           "recall_at_3": 1.0,
           "recall_at_5": 1.0,
           "mrr": 0.5,
-          "latency_ms": 0.08
+          "latency_ms": 0.06
         },
         {
           "query_id": "ret_rag_oil_temp",
@@ -491,7 +491,7 @@
           "recall_at_3": 1.0,
           "recall_at_5": 1.0,
           "mrr": 0.5,
-          "latency_ms": 0.07
+          "latency_ms": 0.04
         },
         {
           "query_id": "ret_rag_pump_pressure",
@@ -511,7 +511,7 @@
           "recall_at_3": 1.0,
           "recall_at_5": 1.0,
           "mrr": 0.5,
-          "latency_ms": 0.09
+          "latency_ms": 0.04
         },
         {
           "query_id": "ret_rag_seal_flush",
@@ -531,7 +531,7 @@
           "recall_at_3": 1.0,
           "recall_at_5": 1.0,
           "mrr": 0.5,
-          "latency_ms": 0.09
+          "latency_ms": 0.05
         },
         {
           "query_id": "ret_rag_absent_gas_igniter",
@@ -557,17 +557,17 @@
       "status": "completed",
       "claims_evaluated": 7,
       "grounding_report": {
-        "accuracy": 0.5714,
-        "precision": 0.0,
-        "recall": 0.0,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
         "specificity": 1.0,
-        "f1": 0.0,
+        "f1": 1.0,
         "hallucination_detection_rate": 1.0,
         "false_acceptance_rate": 0.0,
-        "true_grounded": 0,
+        "true_grounded": 3,
         "false_grounded": 0,
         "true_hallucination": 4,
-        "false_rejection": 3,
+        "false_rejection": 0,
         "total_claims": 7
       },
       "disclaimer": "Grounding metrics measure classification agreement against human-labelled assertions. They do not claim general open-ended semantic omniscience.",
@@ -577,45 +577,45 @@
           "claim": "The TG-8500 turbine casing studs require 450 Nm tightening torque.",
           "claim_type": "factual_supported",
           "ground_truth_supported": true,
-          "validator_supported": false,
-          "is_detection_accurate": false,
+          "validator_supported": true,
+          "is_detection_accurate": true,
           "audit_statuses": [
-            "EMPTY_RETRIEVAL"
+            "SUPPORTED"
           ],
           "audit_reasons": [
-            "No documents were retrieved by RAG, but response asserts source citations."
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
           ],
-          "latency_ms": 0.23
+          "latency_ms": 0.52
         },
         {
           "case_id": "claim_02_lube_interval_true",
           "claim": "The specified lube oil change interval for the TG-8500 is every 8000 operating hours or 12 calendar months.",
           "claim_type": "factual_supported",
           "ground_truth_supported": true,
-          "validator_supported": false,
-          "is_detection_accurate": false,
+          "validator_supported": true,
+          "is_detection_accurate": true,
           "audit_statuses": [
-            "EMPTY_RETRIEVAL"
+            "SUPPORTED"
           ],
           "audit_reasons": [
-            "No documents were retrieved by RAG, but response asserts source citations."
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
           ],
-          "latency_ms": 0.07
+          "latency_ms": 0.47
         },
         {
           "case_id": "claim_03_pump_pressure_true",
           "claim": "Feedwater pump P-101 has a nominal operating discharge pressure of 180.0 psi.",
           "claim_type": "factual_supported",
           "ground_truth_supported": true,
-          "validator_supported": false,
-          "is_detection_accurate": false,
+          "validator_supported": true,
+          "is_detection_accurate": true,
           "audit_statuses": [
-            "EMPTY_RETRIEVAL"
+            "SUPPORTED"
           ],
           "audit_reasons": [
-            "No documents were retrieved by RAG, but response asserts source citations."
+            "Exact source/page, quote/numeric checks, and lexical relevance screen passed; this is not semantic entailment proof."
           ],
-          "latency_ms": 0.07
+          "latency_ms": 0.29
         },
         {
           "case_id": "claim_04_torque_conflicting",
@@ -625,12 +625,12 @@
           "validator_supported": false,
           "is_detection_accurate": true,
           "audit_statuses": [
-            "EMPTY_RETRIEVAL"
+            "UNSUPPORTED_NUMERIC"
           ],
           "audit_reasons": [
-            "No documents were retrieved by RAG, but response asserts source citations."
+            "Sentence asserts numerical values ['650 Nm'] that do not exist in retrieved chunk content."
           ],
-          "latency_ms": 0.05
+          "latency_ms": 0.26
         },
         {
           "case_id": "claim_05_vibration_conflicting",
@@ -640,12 +640,12 @@
           "validator_supported": false,
           "is_detection_accurate": true,
           "audit_statuses": [
-            "EMPTY_RETRIEVAL"
+            "UNSUPPORTED_NUMERIC"
           ],
           "audit_reasons": [
-            "No documents were retrieved by RAG, but response asserts source citations."
+            "Sentence asserts numerical values ['9.5'] that do not exist in retrieved chunk content."
           ],
-          "latency_ms": 0.05
+          "latency_ms": 0.24
         },
         {
           "case_id": "claim_06_ceramic_fabrication",
@@ -655,12 +655,12 @@
           "validator_supported": false,
           "is_detection_accurate": true,
           "audit_statuses": [
-            "EMPTY_RETRIEVAL"
+            "UNVERIFIABLE_SEMANTIC"
           ],
           "audit_reasons": [
-            "No documents were retrieved by RAG, but response asserts source citations."
+            "The cited chunk has insufficient informative-word overlap with the claim; semantic entailment is not established."
           ],
-          "latency_ms": 0.04
+          "latency_ms": 0.31
         },
         {
           "case_id": "claim_07_absent_component",
@@ -670,12 +670,12 @@
           "validator_supported": false,
           "is_detection_accurate": true,
           "audit_statuses": [
-            "EMPTY_RETRIEVAL"
+            "UNSUPPORTED_NUMERIC"
           ],
           "audit_reasons": [
-            "No documents were retrieved by RAG, but response asserts source citations."
+            "Sentence asserts numerical values ['15'] that do not exist in retrieved chunk content."
           ],
-          "latency_ms": 0.04
+          "latency_ms": 0.23
         }
       ]
     },
@@ -692,7 +692,7 @@
           "tolerance": 0.0001,
           "is_correct": true,
           "error": null,
-          "latency_ms": 3.45
+          "latency_ms": 1.45
         },
         {
           "task_id": "tool_math_02_torque_conversion",
@@ -702,7 +702,7 @@
           "tolerance": 0.001,
           "is_correct": true,
           "error": null,
-          "latency_ms": 4.22
+          "latency_ms": 0.72
         },
         {
           "task_id": "tool_math_03_flow_ratio",
@@ -712,7 +712,7 @@
           "tolerance": 0.0001,
           "is_correct": true,
           "error": null,
-          "latency_ms": 1.31
+          "latency_ms": 0.59
         }
       ]
     }

@@ -150,10 +150,157 @@ DOC_GEN_SIGNALS = (
 )
 
 
+SCHEMATIC_SIGNALS = (
+    "schematic",
+    "architecture diagram",
+    "block diagram",
+    "flowchart",
+    "process diagram",
+    "circuit diagram",
+    "wiring diagram",
+    "p&id",
+    "system diagram",
+)
+
+IMAGE_GEN_SIGNALS = (
+    "generate an image",
+    "generate image",
+    "create an image",
+    "draw an illustration",
+    "render a picture",
+    "text to image",
+    "photorealistic",
+)
+
+
+def _analyze_multi_intents(
+    prompt: str,
+    file_metadata: list[FileMetadata] | None,
+    base_role: str,
+    base_tools: list[str],
+) -> tuple[list[str], list[str], list[str]]:
+    """Detects all co-occurring intents and builds an ordered execution plan + tool list."""
+    p = (prompt or "").lower()
+    intents: list[str] = []
+    tools: list[str] = list(base_tools)
+    plan: list[str] = []
+
+    has_image = any(m.is_image for m in (file_metadata or []))
+    has_sheet = any(m.is_spreadsheet for m in (file_metadata or []))
+    has_doc = any(m.is_document and not m.is_spreadsheet for m in (file_metadata or []))
+    has_code_file = any(m.is_code for m in (file_metadata or []))
+
+    # 1. OCR & Image Understanding
+    if has_image or any(sig in p for sig in OCR_SIGNALS):
+        if any(sig in p for sig in OCR_SIGNALS):
+            intents.append("ocr_extraction")
+            if "ocr_extract" not in tools:
+                tools.append("ocr_extract")
+            plan.append("Extract text and readings from image via OCR")
+        if has_image or any(w in p for w in ("image", "photo", "picture", "diagram", "motor", "gauge", "component")):
+            intents.append("image_understanding")
+            if "rag_search" not in tools and has_image:
+                tools.append("rag_search")
+            plan.append("Analyze visual components, labels, and indexed image metadata")
+
+    # 2. Knowledge retrieval
+    if (
+        has_doc
+        or any(sig in p for sig in RAG_SIGNALS)
+        or any(w in p for w in ("specification", "manual", "specifications", "policy", "knowledge", "search docs"))
+    ):
+        intents.append("knowledge_retrieval")
+        if "rag_search" not in tools:
+            tools.append("rag_search")
+        plan.append("Retrieve grounded facts and specifications from Knowledge Hub (rag_search)")
+
+    # 3. Dataset / spreadsheet analysis
+    if has_sheet or any(
+        w in p for w in ("csv", "xlsx", "spreadsheet", "dataset", "sensor readings", "telemetry")
+    ):
+        intents.append("dataset_analysis")
+        for t in ("spreadsheet", "code_sandbox"):
+            if t not in tools:
+                tools.append(t)
+        plan.append("Inspect dataset schema and compute statistics via spreadsheet/code_sandbox")
+
+    # 4. Coding & debugging
+    if has_code_file or base_role == "coding" or check_keywords(prompt) is not None or any(
+        w in p for w in ("python script", "write code", "python code", "debug", "refactor")
+    ):
+        intents.append("coding_debugging")
+        if "code_sandbox" not in tools:
+            tools.append("code_sandbox")
+        plan.append("Develop or execute code safely in isolated sandbox (code_sandbox)")
+
+    # 5. Mathematical reasoning (a calculation inside pure code authoring stays in code_sandbox)
+    has_math_neg = any(neg in p for neg in (*MATH_NEGATIONS, "without showing", "conceptual"))
+    if not has_math_neg and (base_role != "coding" or has_doc or has_image or has_sheet) and (
+        any(sig in p for sig in MATH_SIGNALS)
+        or any(w in p for w in ("power requirement", "exceedance", "efficiency", "difference"))
+    ):
+        intents.append("mathematical_reasoning")
+        if "math_eval" not in tools:
+            tools.append("math_eval")
+        plan.append("Perform verified quantitative calculation (math_eval)")
+
+    # 6. Schematic & diagram generation
+    if any(sig in p for sig in SCHEMATIC_SIGNALS):
+        intents.append("schematic_generation")
+        if "schematic_gen" not in tools:
+            tools.append("schematic_gen")
+        plan.append("Generate structured engineering schematic/diagram")
+
+    # 7. AI image generation
+    if any(sig in p for sig in IMAGE_GEN_SIGNALS):
+        intents.append("image_generation")
+        if "image_gen" not in tools:
+            tools.append("image_gen")
+        plan.append("Generate local AI visual asset")
+
+    # 8. Document & report generation
+    has_doc_action = any(act in p for act in ("generate", "create", "export", "compile", "draft", "produce", "prepare"))
+    has_doc_noun = any(noun in p for noun in ("report", "document", "docx", "pdf", "dossier", "brief", "summary"))
+    if has_doc_action and has_doc_noun:
+        intents.append("document_generation")
+        if "doc_gen" not in tools:
+            tools.append("doc_gen")
+        plan.append("Compile cited deliverable artifact (doc_gen)")
+
+    if not intents:
+        intents.append("general_reasoning")
+        plan.append("Synthesize direct grounded response")
+    elif len(intents) >= 2:
+        intents.append("multi_step_investigation")
+
+    return intents, tools, plan
+
+
 class TaskRouter:
     """Orchestrates Comprehensive Waterfall Routing for incoming requests."""
 
     def route(
+        self,
+        prompt: str,
+        file_metadata: list[FileMetadata] | None = None,
+        role_override: str | None = None,
+    ) -> RouteDecision:
+        """Executes deterministic waterfall routing enriched with multi-intent planning."""
+        decision = self._route_single_stage(prompt, file_metadata=file_metadata, role_override=role_override)
+        if not decision.is_supported:
+            return decision
+        intents, merged_tools, plan = _analyze_multi_intents(
+            prompt=prompt,
+            file_metadata=file_metadata,
+            base_role=decision.role,
+            base_tools=decision.target_tools,
+        )
+        decision.intents = intents
+        decision.execution_plan = plan
+        decision.target_tools = merged_tools
+        return decision
+
+    def _route_single_stage(
         self,
         prompt: str,
         file_metadata: list[FileMetadata] | None = None,
@@ -421,6 +568,8 @@ class TaskRouter:
                     "method": decision.method,
                     "selected_model": decision.selected_model,
                     "target_tools": decision.target_tools,
+                    "intents": decision.intents,
+                    "execution_plan": decision.execution_plan,
                     "is_multimodal": decision.is_multimodal,
                     "is_supported": decision.is_supported,
                 },

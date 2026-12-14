@@ -15,6 +15,44 @@ from app.knowledge.parsers.base import BaseDocumentParser, DocumentSection
 logger = logging.getLogger("sovereign.knowledge.spreadsheet_parser")
 
 
+def _build_schema_section(
+    sheet_name: str,
+    headers: list[str],
+    data_rows: list[list[str]],
+) -> DocumentSection:
+    """Summarizes schema, inferred column types, row count, and basic numeric stats."""
+    col_summaries: list[str] = []
+    for col_idx, col_name in enumerate(headers):
+        nums: list[float] = []
+        non_empty = 0
+        for row in data_rows:
+            val = row[col_idx].strip() if col_idx < len(row) else ""
+            if not val:
+                continue
+            non_empty += 1
+            try:
+                nums.append(float(val))
+            except ValueError:
+                pass
+        if nums and len(nums) == non_empty:
+            mean_val = sum(nums) / len(nums)
+            col_summaries.append(
+                f"{col_name} (numeric: min={min(nums):g}, max={max(nums):g}, mean={mean_val:.3g})"
+            )
+        else:
+            col_summaries.append(f"{col_name} (text, {non_empty} values)")
+
+    summary_text = (
+        f"Dataset Schema — {sheet_name}: {len(data_rows)} data rows, {len(headers)} columns.\n"
+        + "\n".join(f"- {c}" for c in col_summaries)
+    )
+    return DocumentSection(
+        text=summary_text,
+        section_type="table_schema",
+        metadata={"sheet": sheet_name, "row_count": len(data_rows), "columns": headers},
+    )
+
+
 class SpreadsheetParser(BaseDocumentParser):
     """Extracts tables and records from CSV and XLSX files."""
 
@@ -57,6 +95,7 @@ class SpreadsheetParser(BaseDocumentParser):
                 )
             )
 
+        sections.append(_build_schema_section(file_path.name, rows[0], rows[1:]))
         return sections
 
     def _parse_xlsx(self, file_path: Path) -> list[DocumentSection]:
@@ -94,5 +133,7 @@ class SpreadsheetParser(BaseDocumentParser):
                         metadata={"sheet": sheet_name, "row_start": i, "row_end": min(i + batch_size, len(raw_rows))},
                     )
                 )
+
+            sections.append(_build_schema_section(sheet_name, raw_rows[0], raw_rows[1:]))
 
         return sections

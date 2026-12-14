@@ -1,0 +1,2 @@
+# Optional isolated model red-team scanner.
+garak==0.17.0

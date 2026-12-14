@@ -51,6 +51,11 @@ async def run_agent_task(
     """Executes a bounded multi-step agent task."""
     try:
         return await service.run(request=request, user=current_user, db=db)
+    except PermissionError as perm_err:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(perm_err),
+        ) from perm_err
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -90,12 +95,18 @@ async def stream_agent_task(
 @router.get(
     "/models",
     response_model=dict[str, Any],
-    summary="List configured local agent models and capabilities",
+    summary="List configured local agent models and live Ollama models",
 )
 async def list_agent_models(
     current_user: User = Depends(get_current_user),
-
+    service: AgentService = Depends(get_agent_service),
 ) -> dict[str, Any]:
-    """Returns local model assignments for reasoning, coding, vision, and embeddings."""
-    return load_models_config()
+    """Returns live installed Ollama models and configured role assignments."""
+    cfg = load_models_config()
+    installed: list[str] = []
+    try:
+        installed = await service.provider.list_models()
+    except Exception:
+        installed = []
+    return {**cfg, "installed_models": installed}
 

@@ -19,7 +19,7 @@ _TRAILING_COMMA_REGEX = re.compile(r",\s*([\]\}])")
 
 
 def _try_parse_json(text: str) -> Any | None:
-    """Attempts standard json parse, followed by trailing-comma cleanup."""
+    """Attempts strict JSON parsing plus narrow repairs common in local-model output."""
     try:
         return json.loads(text)
     except Exception:
@@ -27,7 +27,45 @@ def _try_parse_json(text: str) -> Any | None:
             cleaned = _TRAILING_COMMA_REGEX.sub(r"\1", text)
             return json.loads(cleaned)
         except Exception:
-            return None
+            # Some local models omit exactly the final outer object brace in a
+            # tool-shaped JSON response. Repair only that unambiguous case;
+            # leave unclosed strings, arrays, and other malformed structures
+            # for the normal validation/error path.
+            repaired = _append_single_missing_object_brace(text)
+            if repaired is None:
+                return None
+            try:
+                return json.loads(repaired)
+            except Exception:
+                return None
+
+
+def _append_single_missing_object_brace(text: str) -> str | None:
+    """Return text with one missing terminal object brace repaired, if safe."""
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            stack.append("}")
+        elif char == "[":
+            stack.append("]")
+        elif char in "}]":
+            if not stack or stack.pop() != char:
+                return None
+    if in_string or stack != ["}"]:
+        return None
+    return text.rstrip() + "}"
 
 
 def _extract_malformed_tool_call(cand: str, available_tools: set[str]) -> dict[str, Any] | None:

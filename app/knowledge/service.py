@@ -94,6 +94,56 @@ class KnowledgeService:
         self.provider = provider or get_default_provider()
         self.embedding_model = get_model_for_role("embedding", default="all-minilm:l6-v2")
 
+    async def _mirror_document_to_qdrant(self, db: AsyncSession, document: KnowledgeDocument) -> None:
+        """Idempotently reconcile one SQL document's existing vectors to optional Qdrant."""
+        from app.config import get_settings
+
+        if not get_settings().qdrant_enabled:
+            return
+        chunks = list(
+            (
+                await db.execute(select(DocumentChunk).where(DocumentChunk.document_id == document.id))
+            ).scalars().all()
+        )
+        if not chunks:
+            return
+        from app.knowledge.qdrant_index import get_qdrant_index
+
+        try:
+            get_qdrant_index().upsert(
+                [
+                    (
+                        chunk.id,
+                        list(chunk.embedding),
+                        {
+                            "document_id": str(document.id),
+                            "collection_id": document.collection_id,
+                            "chunk_index": chunk.chunk_index,
+                        },
+                    )
+                    for chunk in chunks
+                ]
+            )
+        except Exception as exc:
+            logger.exception("Qdrant mirror update failed for SQL document %s", document.id)
+            raise RuntimeError(
+                f"Document {document.id} is saved in SQL but Qdrant indexing failed; retry ingestion to reconcile vectors: {exc}"
+            ) from exc
+
+    def _reassign_qdrant_collection(self, old_name: str, new_name: str) -> None:
+        from app.config import get_settings
+
+        if not get_settings().qdrant_enabled:
+            return
+        from app.knowledge.qdrant_index import get_qdrant_index
+
+        try:
+            get_qdrant_index().reassign_collection(old_name, new_name)
+        except Exception as exc:
+            raise RuntimeError(
+                f"SQL collection metadata changed from '{old_name}' to '{new_name}', but Qdrant payload reconciliation failed: {exc}"
+            ) from exc
+
     async def ingest_file(
         self,
         db: AsyncSession,
@@ -101,19 +151,23 @@ class KnowledgeService:
         filename: str,
         user_id: uuid.UUID | None = None,
         collection_id: str = "default",
+        source_path: str | None = None,
     ) -> KnowledgeDocument:
         """Parses, deduplicates, chunks, embeds, and stores a document in the vector database."""
         # 1. Parse document sections and compute SHA-256
         parser = get_unified_parser()
         file_hash, sections = parser.parse(file_path)
 
-        # 2. Check for existing document with same hash in this collection (Deduplication)
+        # 2. Check for existing document with same hash in this collection for this tenant (Deduplication)
         stmt = select(KnowledgeDocument).where(
             KnowledgeDocument.file_hash == file_hash,
             KnowledgeDocument.collection_id == collection_id,
         )
+        if user_id is not None:
+            stmt = stmt.where(KnowledgeDocument.user_id == user_id)
         existing = (await db.execute(stmt)).scalars().first()
         if existing is not None:
+            await self._mirror_document_to_qdrant(db, existing)
             logger.info(
                 "Document '%s' already ingested (hash: %s...); returning existing record.", filename, file_hash[:8]
             )
@@ -140,54 +194,65 @@ class KnowledgeService:
 
         # 5. Persist Document Record and preserve source file
         doc_id = uuid.uuid4()
-        saved_source_path: str | None = None
+        saved_source_path: str | None = source_path
+        copied_dest: Path | None = None
+        if saved_source_path is None:
+            try:
+                store_dir = Path("uploads/knowledge_store")
+                store_dir.mkdir(parents=True, exist_ok=True)
+                dest_path = store_dir / f"{doc_id}_{Path(filename).name}"
+                if file_path.exists():
+                    shutil.copy2(file_path, dest_path)
+                    saved_source_path = str(dest_path)
+                    copied_dest = dest_path
+            except Exception as copy_err:
+                logger.warning("Could not persist source file: %s", copy_err)
+
         try:
-            store_dir = Path("uploads/knowledge_store")
-            store_dir.mkdir(parents=True, exist_ok=True)
-            dest_path = store_dir / f"{doc_id}_{filename}"
-            if file_path.exists():
-                shutil.copy2(file_path, dest_path)
-                saved_source_path = str(dest_path)
-        except Exception as copy_err:
-            logger.warning("Could not persist source file: %s", copy_err)
-
-        doc = KnowledgeDocument(
-            id=doc_id,
-            collection_id=collection_id,
-            filename=filename,
-            file_type=ext,
-            file_size_bytes=file_size,
-            file_hash=file_hash,
-            total_chunks=len(draft_chunks),
-            status="indexed",
-            error_message=None,
-            source_path=saved_source_path,
-            user_id=user_id,
-            created_at=datetime.now(UTC),
-            updated_at=datetime.now(UTC),
-        )
-        db.add(doc)
-        await db.flush()
-
-        # 6. Persist Document Chunks with Vectors
-        dim = len(embeddings[0]) if embeddings else 384
-        for idx, draft in enumerate(draft_chunks):
-            vec = embeddings[idx] if idx < len(embeddings) else [0.0] * dim
-            chunk = DocumentChunk(
-                id=uuid.uuid4(),
-                document_id=doc.id,
-                chunk_index=draft.chunk_index,
-                content=draft.content,
-                section_type=draft.section_type,
-                page_number=draft.page_number,
-                metadata_json=draft.metadata,
-                embedding=vec,
+            doc = KnowledgeDocument(
+                id=doc_id,
+                collection_id=collection_id,
+                filename=filename,
+                file_type=ext,
+                file_size_bytes=file_size,
+                file_hash=file_hash,
+                total_chunks=len(draft_chunks),
+                status="indexed",
+                error_message=None,
+                source_path=saved_source_path,
+                user_id=user_id,
                 created_at=datetime.now(UTC),
+                updated_at=datetime.now(UTC),
             )
-            db.add(chunk)
+            db.add(doc)
+            await db.flush()
 
-        await db.commit()
-        await db.refresh(doc)
+            # 6. Persist Document Chunks with Vectors
+            dim = len(embeddings[0]) if embeddings else 384
+            for idx, draft in enumerate(draft_chunks):
+                vec = embeddings[idx] if idx < len(embeddings) else [0.0] * dim
+                chunk = DocumentChunk(
+                    id=uuid.uuid4(),
+                    document_id=doc.id,
+                    chunk_index=draft.chunk_index,
+                    content=draft.content,
+                    section_type=draft.section_type,
+                    page_number=draft.page_number,
+                    metadata_json=draft.metadata,
+                    embedding=vec,
+                    created_at=datetime.now(UTC),
+                )
+                db.add(chunk)
+
+            await db.commit()
+            await db.refresh(doc)
+        except Exception:
+            await db.rollback()
+            if copied_dest is not None and copied_dest.exists():
+                copied_dest.unlink(missing_ok=True)
+            raise
+        if embeddings:
+            await self._mirror_document_to_qdrant(db, doc)
         logger.info(
             "Ingested '%s': %d chunks saved with %d-dim embeddings.",
             filename,
@@ -203,6 +268,7 @@ class KnowledgeService:
         top_k: int = 5,
         collection_id: str | None = None,
         min_similarity: float = 0.35,
+        user_id: uuid.UUID | None = None,
     ) -> list[SearchResult]:
         """Performs hybrid dense vector and sparse BM25 search with Reciprocal Rank Fusion."""
         clean_query = query.strip()
@@ -219,15 +285,30 @@ class KnowledgeService:
         if query_norm == 0.0:
             query_norm = 1.0
 
-        # Query chunks with joined document
+        # Query chunks with joined document (enforcing tenant user_id when provided)
         stmt = select(DocumentChunk, KnowledgeDocument).join(
             KnowledgeDocument,
             DocumentChunk.document_id == KnowledgeDocument.id,
         )
-        if collection_id:
-            stmt = stmt.where(KnowledgeDocument.collection_id == collection_id)
+        if user_id is not None:
+            stmt = stmt.where(KnowledgeDocument.user_id == user_id)
+        all_rows = (await db.execute(stmt)).all()
+        if not all_rows:
+            return []
 
-        rows = (await db.execute(stmt)).all()
+        # Scope to explicitly named document(s) if the query mentions a filename
+        query_lower = clean_query.casefold()
+        matching_doc_ids = {
+            doc.id for _chunk, doc in all_rows if doc.filename and doc.filename.casefold() in query_lower
+        }
+        effective_min_similarity = min_similarity
+        if matching_doc_ids:
+            rows = [(chunk, doc) for chunk, doc in all_rows if doc.id in matching_doc_ids]
+            effective_min_similarity = 0.0
+        elif collection_id:
+            rows = [(chunk, doc) for chunk, doc in all_rows if doc.collection_id == collection_id]
+        else:
+            rows = [(chunk, doc) for chunk, doc in all_rows]
         if not rows:
             return []
 
@@ -252,6 +333,22 @@ class KnowledgeService:
 
         # 2. Dense ranking
         dense_ranked = sorted(enumerate(chunk_dense_scores), key=lambda x: x[1][0], reverse=True)
+        from app.config import get_settings
+
+        settings = get_settings()
+        if settings.qdrant_enabled:
+            from app.knowledge.qdrant_index import get_qdrant_index
+
+            qdrant_ranked = get_qdrant_index().search(
+                embed_res.embeddings[0], limit=max(top_k * 8, 50), collection_id=collection_id
+            )
+            qdrant_ranks = {point_id: rank for rank, (point_id, _score) in enumerate(qdrant_ranked)}
+            dense_ranked.sort(
+                key=lambda item: (
+                    item[1][1].id not in qdrant_ranks,
+                    qdrant_ranks.get(item[1][1].id, len(qdrant_ranks) + item[0]),
+                )
+            )
         dense_ranks = {orig_idx: rank for rank, (orig_idx, _) in enumerate(dense_ranked)}
 
         # 3. Sparse lexical BM25 ranking
@@ -275,7 +372,7 @@ class KnowledgeService:
 
             # Calibrated blended similarity preserving cosine scale for downstream consumers
             blended_sim = 0.5 * max(dense_sim, 0.0) + 0.3 * min(s_sparse / 5.0, 1.0) + 0.2 * min(rrf_score * 50.0, 1.0)
-            if dense_sim >= min_similarity or (s_sparse >= 1.5 and blended_sim >= min_similarity):
+            if dense_sim >= effective_min_similarity or (s_sparse >= 1.5 and blended_sim >= effective_min_similarity):
                 scored_results.append(
                     SearchResult(
                         chunk_id=chunk.id,
@@ -312,11 +409,14 @@ class KnowledgeService:
         self,
         db: AsyncSession,
         collection_id: str | None = None,
+        user_id: uuid.UUID | None = None,
     ) -> list[KnowledgeDocument]:
-        """Lists ingested knowledge documents, optionally filtered by collection."""
+        """Lists ingested knowledge documents, optionally filtered by collection and tenant user_id."""
         stmt = select(KnowledgeDocument)
         if collection_id:
             stmt = stmt.where(KnowledgeDocument.collection_id == collection_id)
+        if user_id is not None:
+            stmt = stmt.where(KnowledgeDocument.user_id == user_id)
         stmt = stmt.order_by(KnowledgeDocument.created_at.desc())
         return list((await db.execute(stmt)).scalars().all())
 
@@ -330,6 +430,18 @@ class KnowledgeService:
         doc = await self.get_document(db, doc_id)
         if not doc:
             return False
+
+        from app.config import get_settings
+
+        if get_settings().qdrant_enabled:
+            from app.knowledge.qdrant_index import get_qdrant_index
+
+            chunk_ids = list(
+                (
+                    await db.execute(select(DocumentChunk.id).where(DocumentChunk.document_id == doc_id))
+                ).scalars().all()
+            )
+            get_qdrant_index().delete(chunk_ids)
 
         # Attempt to clean up stored source file
         if doc.source_path:
@@ -347,9 +459,18 @@ class KnowledgeService:
 
     # ─── Collection Management ──────────────────────────────────────────────
 
-    async def list_collections(self, db: AsyncSession) -> list[dict[str, Any]]:
-        """Lists all collections with aggregated statistics (doc count, chunks, bytes)."""
-        stmt_colls = select(KnowledgeCollection).order_by(KnowledgeCollection.name.asc())
+    async def list_collections(
+        self,
+        db: AsyncSession,
+        user_id: uuid.UUID | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lists collections with aggregated statistics (scoped to user_id when non-admin)."""
+        stmt_colls = select(KnowledgeCollection)
+        if user_id is not None:
+            stmt_colls = stmt_colls.where(
+                (KnowledgeCollection.user_id == user_id) | (KnowledgeCollection.name == "default")
+            )
+        stmt_colls = stmt_colls.order_by(KnowledgeCollection.name.asc())
         explicit_colls = {c.name: c for c in (await db.execute(stmt_colls)).scalars().all()}
 
         stmt_stats = select(
@@ -359,7 +480,10 @@ class KnowledgeService:
             func.sum(KnowledgeDocument.file_size_bytes).label("total_bytes"),
             func.min(KnowledgeDocument.created_at).label("first_created"),
             func.max(KnowledgeDocument.updated_at).label("last_updated"),
-        ).group_by(KnowledgeDocument.collection_id)
+        )
+        if user_id is not None:
+            stmt_stats = stmt_stats.where(KnowledgeDocument.user_id == user_id)
+        stmt_stats = stmt_stats.group_by(KnowledgeDocument.collection_id)
         stats_rows = (await db.execute(stmt_stats)).all()
 
         stats_map: dict[str, dict[str, Any]] = {}
@@ -483,6 +607,8 @@ class KnowledgeService:
         coll.updated_at = datetime.now(UTC)
         await db.commit()
         await db.refresh(coll)
+        if new_name and new_name.strip() != name_clean:
+            self._reassign_qdrant_collection(name_clean, target_name)
         return coll
 
     async def delete_collection(
@@ -523,6 +649,8 @@ class KnowledgeService:
         stmt_del = delete(KnowledgeCollection).where(KnowledgeCollection.name == name_clean)
         await db.execute(stmt_del)
         await db.commit()
+        if docs and reassign_to:
+            self._reassign_qdrant_collection(name_clean, reassign_to.strip())
 
     async def reassign_document(
         self,
@@ -544,6 +672,22 @@ class KnowledgeService:
         doc.updated_at = datetime.now(UTC)
         await db.commit()
         await db.refresh(doc)
+        from app.config import get_settings
+
+        if get_settings().qdrant_enabled:
+            chunks = list(
+                (
+                    await db.execute(select(DocumentChunk.id).where(DocumentChunk.document_id == doc.id))
+                ).scalars().all()
+            )
+            from app.knowledge.qdrant_index import get_qdrant_index
+
+            try:
+                get_qdrant_index().reassign_document(chunks, target)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Document {doc.id} was reassigned in SQL but Qdrant payload reconciliation failed: {exc}"
+                ) from exc
         return doc
 
     # ─── Chunk Inspection ───────────────────────────────────────────────────

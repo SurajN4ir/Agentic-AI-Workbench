@@ -455,23 +455,28 @@ def evaluate_grounding_suite(
         source_path = Path(source_fixture)
         evidence_text = source_path.read_text(encoding="utf-8") if source_path.exists() else ""
 
-        # Construct simulated tool_results passage
+        # Construct simulated tool_results passage matching agent rag_search schema
         mock_tool_results = [
             {
-                "tool": "rag_search",
+                "tool_name": "rag_search",
+                "status": "success",
                 "output": evidence_text,
-                "data": [
-                    {
-                        "source": source_path.name,
-                        "content": evidence_text,
-                        "metadata": {"source_page": 1},
-                    }
-                ],
+                "data": {
+                    "results": [
+                        {
+                            "source": source_path.name,
+                            "page": 1,
+                            "content": evidence_text,
+                            "metadata": {"source_page": 1},
+                        }
+                    ]
+                },
             }
         ]
 
-        # Simulate agent citation response: Claim + [Source 1: filename | Page 1]
-        simulated_response = f"{claim} [Source 1: {source_path.name} | Page 1]"
+        # Place citation inside the claim sentence before any trailing period
+        claim_body = claim.rstrip().rstrip(".")
+        simulated_response = f"{claim_body} [Source: {source_path.name}, Page 1]."
 
         t0 = time.perf_counter()
         validation = validator.validate(simulated_response, mock_tool_results)

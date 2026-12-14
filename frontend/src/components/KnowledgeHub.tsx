@@ -390,45 +390,26 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
   }
 
   return (
-    <div className="flex-1 flex flex-col bg-neutral-950 overflow-hidden font-sans">
-      {/* Top Knowledge Hub Bar */}
-      <div className="border-b border-neutral-800 bg-neutral-900/60 px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="hub flex-1 min-h-0 overflow-y-auto font-sans">
+      <div className="hub-heading">
         <div>
-          <div className="flex items-center gap-2">
-            <Database className="h-5 w-5 text-emerald-400" />
-            <h2 className="text-base font-semibold text-white tracking-tight">
-              Knowledge Hub &amp; Chunk Inspector
-            </h2>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">
-              pgvector 768-D
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800">
-              RRF Hybrid
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 border border-neutral-700">
-              {isAdmin ? 'ADMIN ACCESS' : 'USER ACCESS'}
-            </span>
-          </div>
-          <p className="text-xs text-neutral-400 mt-0.5">
-            Cryptographic deduplication, layout-aware parsing, chunk inspection, and verified citation provenance.
-          </p>
+          <h2 className="text-2xl font-semibold">Knowledge Hub</h2>
+          <p className="mt-1 text-sm text-neutral-400">{isAdmin ? 'Manage all indexed documents and collections.' : 'Search your documents and inspect the source text.'}</p>
         </div>
-
-        {/* Global Hub Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="hub-actions">
           <button
             onClick={() => setShowCreateCollModal(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-800 border border-neutral-700 text-xs text-neutral-200 hover:text-white hover:bg-neutral-700 transition-colors"
           >
             <FolderPlus className="h-3.5 w-3.5 text-blue-400" />
-            New Collection
+            New collection
           </button>
           <button
             onClick={() => setShowUploadModal(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-xs font-medium text-white hover:bg-emerald-500 transition-colors shadow-sm"
           >
             <Upload className="h-3.5 w-3.5" />
-            Ingest Document
+            Upload document
           </button>
           <button
             onClick={loadData}
@@ -474,7 +455,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
       </div>
 
       {/* View Selector Tabs */}
-      <div className="flex items-center px-6 border-b border-neutral-800 bg-neutral-900/30 gap-6">
+      <div className="hub-tabs">
         <button
           onClick={() => setActiveView('documents')}
           className={`py-3 text-xs font-medium border-b-2 flex items-center gap-2 transition-colors ${
@@ -484,7 +465,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
           }`}
         >
           <FileText className="h-3.5 w-3.5" />
-          Documents &amp; Chunks ({documents.length})
+          Documents ({documents.length})
         </button>
         <button
           onClick={() => setActiveView('collections')}
@@ -495,7 +476,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
           }`}
         >
           <Folder className="h-3.5 w-3.5" />
-          Collections Directory ({collections.length})
+          Collections ({collections.length})
         </button>
         <button
           onClick={() => setActiveView('retrieval')}
@@ -506,7 +487,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
           }`}
         >
           <Search className="h-3.5 w-3.5" />
-          Hybrid Retrieval &amp; Ranking Tester
+          Search evidence
         </button>
       </div>
 
@@ -535,14 +516,14 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
       )}
 
       {/* MAIN VIEW CONTENT */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="p-4 lg:p-6">
         {/* ============================================================ */}
         {/* VIEW 1: DOCUMENTS & CHUNKS TABLE */}
         {/* ============================================================ */}
         {activeView === 'documents' && (
           <div className="space-y-4">
             {/* Filter Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-neutral-900/60 p-3 rounded-xl border border-neutral-800 text-xs">
+            <div className="hub-filters">
               <div className="flex flex-wrap items-center gap-3">
                 {/* Collection Filter */}
                 <div className="flex items-center gap-1.5">
@@ -608,7 +589,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
             </div>
 
             {/* Document Listing Table */}
-            <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 overflow-hidden">
+            <div className="hub-table rounded-xl border border-neutral-800 overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-neutral-900 border-b border-neutral-800 text-neutral-400 font-mono text-[11px] uppercase">
                   <tr>
@@ -625,7 +606,13 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
                   {filteredDocuments.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-12 text-center text-neutral-500 font-mono">
-                        No ingested documents found matching the filter criteria.
+                        {loading ? 'Loading documents...' : documents.length || selectedCollection !== 'all' ? 'No matching documents. Try clearing your filters.' :
+                          <div className="flex flex-col items-center gap-3 font-sans">
+                            <Upload className="text-amber-300" size={28}/>
+                            <strong className="text-base text-white">Add your first document</strong>
+                            <span className="text-sm text-neutral-400">Upload a manual or report to start asking questions with citations.</span>
+                            <button className="text-sm text-amber-300 hover:underline" onClick={() => setShowUploadModal(true)}>Choose a file</button>
+                          </div>}
                       </td>
                     </tr>
                   ) : (
@@ -1277,7 +1264,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
             <div className="p-4 border-b border-neutral-800 flex items-center justify-between bg-neutral-950">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                 <Upload className="h-4 w-4 text-emerald-400" />
-                Ingest Document to Knowledge Base
+                Upload document to Knowledge Base
               </h3>
               <button
                 onClick={() => setShowUploadModal(false)}
@@ -1307,12 +1294,12 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
                 <label className="block text-neutral-300 font-medium mb-1">Select File</label>
                 <input
                   type="file"
-                  accept=".pdf,.docx,.doc,.xlsx,.csv,.txt,.md,.json,.py,.sql,.yaml,.yml"
+                  accept=".pdf,.docx,.doc,.xlsx,.csv,.txt,.md,.json,.py,.sql,.yaml,.yml,.png,.jpg,.jpeg,.webp,.tiff,.bmp"
                   onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
                   className="w-full text-xs text-neutral-400 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-neutral-800 file:text-white hover:file:bg-neutral-700 cursor-pointer"
                 />
                 <p className="text-[10px] text-neutral-500 mt-1">
-                  Supported: PDF, DOCX, XLSX, CSV, TXT, MD, Python, JSON, SQL, YAML.
+                  Supported: PDF, DOCX, XLSX, CSV, TXT, MD, Python, JSON, SQL, YAML, and common image formats.
                 </p>
               </div>
 

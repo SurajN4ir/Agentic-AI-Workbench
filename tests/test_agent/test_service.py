@@ -15,6 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests.test_agent.test_graph import MockDirectProvider, MockMathToolProvider
 
 
+def test_langgraph_recursion_limit_respects_iteration_bound() -> None:
+    from app.agent.service import _recursion_limit
+
+    assert _recursion_limit(1) == 8
+    assert _recursion_limit(8) == 22
+    assert _recursion_limit(15) == 36
+
+
 @pytest.mark.asyncio
 async def test_agent_service_run_direct(db_session: AsyncSession, test_user: User):
     """Verifies AgentService.run produces valid AgentRunResponse and audit event."""
@@ -200,7 +208,8 @@ async def test_agent_service_sanitizes_fabricated_citation_from_empty_rag(
     )
 
     class StubGraph:
-        async def ainvoke(self, state):
+        async def ainvoke(self, state, config=None):
+            assert config == {"recursion_limit": 22}
             return {
                 **state,
                 "status": "completed",
@@ -244,7 +253,8 @@ async def test_agent_service_uses_verified_excerpt_when_model_citation_fails(tes
     from app.routing.schemas import RouteDecision
 
     class StubGraph:
-        async def ainvoke(self, state):
+        async def ainvoke(self, state, config=None):
+            assert config == {"recursion_limit": 22}
             return {
                 **state,
                 "status": "completed",
@@ -289,4 +299,59 @@ async def test_agent_service_uses_verified_excerpt_when_model_citation_fails(tes
     assert response.citation_details[0].status == "SUPPORTED"
     assert "78.5 degrees Celsius" in response.response
     assert "invented_manual.pdf" not in response.response
+
+
+@pytest.mark.asyncio
+async def test_failed_agent_run_does_not_replace_error_with_retrieved_excerpt(test_user: User):
+    from app.routing.schemas import RouteDecision
+
+    class StubGraph:
+        async def ainvoke(self, state, config=None):
+            return {
+                **state,
+                "status": "failed",
+                "model_tag": "test-model",
+                "route_decision": RouteDecision(
+                    role="reasoning",
+                    confidence=1.0,
+                    method="keyword",
+                    reasoning="unit test",
+                ).model_dump(),
+                "final_response": "I couldn't answer because code_sandbox failed: pandas is unavailable.",
+                "tool_results": [
+                    {
+                        "tool_name": "rag_search",
+                        "status": "success",
+                        "output": "[Source 1: northstar.csv] pressure_psi max 145.2 PSI",
+                        "data": {
+                            "results": [{
+                                "source": "northstar.csv",
+                                "content": "pressure_psi max 145.2 PSI",
+                                "citation": "[Source 1: northstar.csv]",
+                            }],
+                            "count": 1,
+                        },
+                    },
+                    {
+                        "tool_name": "code_sandbox",
+                        "status": "error",
+                        "error": "pandas is unavailable",
+                    },
+                ],
+                "artifacts": [],
+            }
+
+    service = AgentService(provider=MockDirectProvider())
+    with patch("app.agent.service.AgentGraphBuilder.build", return_value=StubGraph()):
+        response = await service.run(
+            AgentRunRequest(prompt="Summarize telemetry and analyze operational risk."),
+            user=test_user,
+        )
+
+    assert response.status == "failed"
+    assert "code_sandbox failed" in response.response
+    assert "Retrieved verbatim excerpt" not in response.response
+    assert response.evidence_fallback_used is False
+    assert response.citations_verified is False
+    assert response.verified_citations == []
 

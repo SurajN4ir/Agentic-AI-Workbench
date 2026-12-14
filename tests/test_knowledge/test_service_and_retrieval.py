@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class MockEmbeddingProvider:
-    """Mock model provider producing deterministic 768-dim vector embeddings."""
+    """Mock model provider producing deterministic 384-dim vector embeddings."""
 
     async def embed(self, model: str, texts: list[str]) -> EmbeddingResponse:
         # Create unique, deterministic normalized vectors with positive semantic similarity
@@ -25,14 +25,14 @@ class MockEmbeddingProvider:
             seed = sum(ord(c) for c in text) % 1000
             np.random.seed(seed)
             # Shared positive base (0.5) + small variation ensures positive cosine similarity ~0.85-0.95
-            vec = (np.ones(768, dtype=np.float32) * 0.5) + (np.random.randn(768).astype(np.float32) * 0.1)
+            vec = (np.ones(384, dtype=np.float32) * 0.5) + (np.random.randn(384).astype(np.float32) * 0.1)
             vec = vec / np.linalg.norm(vec)
             embeddings.append(vec.tolist())
 
         return EmbeddingResponse(
             embeddings=embeddings,
             model=model,
-            dimension=768,
+            dimension=384,
         )
 
 
@@ -71,7 +71,7 @@ class TestKnowledgeService:
             .all()
         )
         assert len(chunks) == doc1.total_chunks
-        assert len(chunks[0].embedding) == 768
+        assert len(chunks[0].embedding) == 384
 
         # 2. Second Ingestion of same file (Deduplication)
         doc2 = await service.ingest_file(

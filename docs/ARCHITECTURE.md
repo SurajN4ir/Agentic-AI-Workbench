@@ -2,11 +2,11 @@
 
 ## 1. Executive Summary
 
-The **Sovereign On-Premise Agentic AI Workbench** is an air-gapped, privacy-first enterprise platform designed for confidential industrial, defense, and high-security enterprise workflows. It guarantees that zero customer proprietary data, engineering designs, or telemetry leaves the physical host environment.
+The **Sovereign On-Premise Agentic AI Workbench** is a local-first academic prototype. Local service configuration does not establish host or application-wide network isolation, and the repository does not claim an air gap or guarantee zero data egress.
 
 ### Core Architectural Axioms
-1. **Zero External Cloud Egress:** All model weights, embeddings, vector databases, OCR engines, and execution sandboxes execute strictly within the local perimeter (127.0.0.1 / internal container network).
-2. **Fail-Closed Security Model:** Untrusted code execution operates exclusively in isolated, capability-dropped, unnetworked containers. If isolation is unavailable, execution fails cleanly rather than falling back to host execution.
+1. **Local service configuration:** Model and database endpoints can be configured for local services. Host firewall and deployment egress controls must be enforced and independently verified.
+2. **Configured fail-closed sandbox:** The code configures capability-dropped, unnetworked containers and a fail-closed path. Runtime enforcement depends on the Docker daemon and must be verified in the target environment; this repository's current report does not establish runtime isolation.
 3. **Deterministic Memory Safety & AST Math:** Symbolic mathematics and numerical computations bypass Python `eval()` / `exec()` entirely, utilizing an AST-based SymPy solver.
 4. **Layout-Aware Knowledge Processing:** Document ingestion preserves complex table boundaries, headings, and sheet structures across PDF, DOCX, XLSX, and TXT files, linking vector embeddings to explicit page/row citations.
 5. **Bounded Agent Execution:** The autonomous ReAct loop is bounded by hard iteration ceilings (default 8, maximum 15) to prevent infinite loops, hallucinated recursions, or resource exhaustion.
@@ -26,7 +26,7 @@ flowchart TD
     end
 
     subgraph Backend_App ["Sovereign Monolith Core (FastAPI - Port 8000)"]
-        AuthMid["Security Middleware & OfflineGuard"]
+        AuthMid["Security Middleware (no app-wide egress guard)"]
         Router["3-Stage Waterfall Task Router"]
         LangGraph["Bounded LangGraph ReAct Agent"]
         ToolReg["RBAC Gated Tool Registry"]
@@ -41,7 +41,7 @@ flowchart TD
     end
 
     subgraph Sandbox_Layer ["Container Isolation Layer"]
-        DockerBox["Air-Gapped Docker Container\n(network: none, cap_drop: ALL, 512MB RAM)"]
+        DockerBox["Configured Docker Sandbox\n(network: none, cap_drop: ALL, 512MB RAM; runtime unverified)"]
     end
 
     subgraph Local_Inference ["Local Model Backend (Port 11434)"]
@@ -119,8 +119,8 @@ stateDiagram-v2
 - Enforces an execution boundary (`max_iterations = 8`, hard max 15).
 - If the model loops or attempts redundant tool dispatches beyond the bound, the graph transitions directly to `synthesize_node` with status `max_iterations_reached`.
 
-### 3.6. Air-Gapped Code Sandbox & Math Evaluator
-- **Docker Sandbox:** Runs inside `python:3.11-slim` with:
+### 3.6. Configured Docker Sandbox & Math Evaluator
+- **Docker Sandbox configuration:** Intended to run inside `python:3.11-slim` with the following settings (runtime enforcement is deployment-dependent and was not verified in this pass):
   - `network_mode = "none"` (hardware/kernel network stack detached)
   - `cap_drop = ["ALL"]` (all root capabilities revoked)
   - `pids_limit = 50` (fork-bomb mitigation)
@@ -151,3 +151,37 @@ The platform is explicitly tuned for developer workstations and edge industrial 
   - Sandbox container (when active): ~0.5 GB
   - Available system headroom: >11.0 GB
 - **Inference Mode:** Supports standard CPU inference out-of-the-box; supports AMD ROCm/HIP acceleration via container device mapping (`/dev/kfd`, `/dev/dri`).
+
+
+## 5. ADAMN additions (2026-12-09, branch feat/adamn-master-build)
+
+- **Dashboard aggregate** pp/dashboard/router.py — GET /api/v1/dashboard/summary:
+  owner-scoped DB counts (documents/chunks/collections/assets/sessions/
+  investigations/pending approvals), Ollama /api/tags+/api/ps, GPU via
+  lifecycle probe (nvidia-smi), CPU/RAM via psutil, Docker daemon probe.
+  Every value carries its source; no fabricated metrics.
+- **Analytics** pp/analytics/ — pandas profiling endpoint
+  POST /api/v1/analytics/profile (CSV/XLSX): missing%, descriptive stats,
+  IQR + |z|>3 anomaly counts, least-squares trend per numeric column,
+  Pearson correlations. Deterministic; no LLM.
+- **Assets/telemetry** pp/assets/models.py:AssetTelemetry — timestamped
+  readings (manual|synthetic_demo), POST/GET .../telemetry,
+  GET .../risk (documented rule thresholds + trends + human-review
+  recommendations; explicitly not a trained ML model), POST /seed-demo
+  idempotent synthetic fleet. Asset CRUD is owner-scoped (admin sees all).
+- **Investigations** pp/investigations/ — persisted investigation records
+  (symptom, evidence, verbatim agent analysis, citation status, reviewer
+  status), GET .../export.md report export.
+- **Vision history** pp/knowledge/models.py:VisionInspection — every
+  /vision-inspect run persisted; GET /vision-inspections owner-scoped.
+- **Model operations** pp/models/router.py — GET /models/status,
+  admin POST /models/load|unload (unload refuses while inference active).
+- **Admin users** pp/identity/admin_router.py — GET/POST /auth/users,
+  PATCH /auth/users/{id}/active; self-deactivation blocked; audited.
+- **Frontend** — Governance & Access tab (sovereignty posture + users),
+  TOTP verification step in login flow, live dashboard telemetry,
+  backend analytics panel, asset seed/risk, investigation persistence +
+  export, vision history, model VRAM/unload.
+
+Schema note: new tables are auto-created by init_db() on SQLite;
+PostgreSQL production requires an Alembic migration (backlog).

@@ -105,7 +105,27 @@ class AgentGraphBuilder:
                 )
             workspace_context = "\n\n" + "\n".join(context_lines)
 
-        full_system_prompt = sys_prompt + workspace_context
+        plan_context = ""
+        if route_decision.execution_plan:
+            steps_txt = "\n".join(f"{idx}. {step}" for idx, step in enumerate(route_decision.execution_plan, start=1))
+            plan_context = (
+                "\n\n[ADAPTIVE EXECUTION PLAN]\n"
+                f"Detected Intents: {', '.join(route_decision.intents)}\n"
+                f"Target Tools: {', '.join(route_decision.target_tools)}\n"
+                f"Ordered Steps:\n{steps_txt}\n"
+                "Execute the necessary tools in order, pass intermediate outputs between steps, "
+                "cite every factual sentence using [Source: filename.ext], and answer every part of the user's request."
+            )
+
+        full_system_prompt = sys_prompt + workspace_context + plan_context
+        if state.get("investigation_only"):
+            full_system_prompt += (
+                "\nThis is a read-only investigation. Use rag_search for the asset and "
+                "cite the exact documented limits. The workbench separately calculates matched "
+                "temperature differences. Do not guess a cause or invent a calculation. "
+                "Return the analysis as plain text with exact "
+                "source citations. Separate observations from hypotheses. The user exports files separately."
+            )
 
         # Read base64 image data if multimodal vision is required
         image_b64_list: list[str] = []
@@ -143,11 +163,14 @@ class AgentGraphBuilder:
 
         messages = [
             {"role": "system", "content": full_system_prompt},
+            *state.get("history", [])[-12:],
             user_message,
         ]
 
         return {
             "route_decision": route_decision.model_dump(),
+            "intents": route_decision.intents,
+            "execution_plan": route_decision.execution_plan,
             "model_tag": model_tag,
             "messages": messages,
             "status": "reasoning",
@@ -169,8 +192,27 @@ class AgentGraphBuilder:
         route_decision = state.get("route_decision") or {}
 
         # Get permitted tool schemas for the caller's RBAC role
-        tool_schemas = self.tool_registry.get_tool_schemas_for_role(user_role)
-        available_tool_names = {t["name"] for t in self.tool_registry.list_tools_for_role(user_role)}
+        prompt_clean = re.sub(r"[^\w\s]", "", str(state.get("prompt", "")).strip().casefold())
+        prompt_clean = re.sub(r"\s+", " ", prompt_clean)
+        is_pure_greeting = not state.get("file_metadata") and bool(
+            re.match(
+                r"^(hi+|hello+|hey+|yo|sup|ok+|okay|thanks|thank you|"
+                r"good (morning|afternoon|evening)|how are (you|u)|"
+                r"who are you|what (all )?can you do|what do you do|"
+                r"how can you help( me)?|tell me about yourself|"
+                r"what are your capabilities|help)$",
+                prompt_clean,
+            )
+        )
+        if is_pure_greeting:
+            tool_schemas = []
+            available_tool_names: set[str] = set()
+        else:
+            tool_schemas = self.tool_registry.get_tool_schemas_for_role(user_role)
+            available_tool_names = {t["name"] for t in self.tool_registry.list_tools_for_role(user_role)}
+            if state.get("investigation_only"):
+                available_tool_names &= {"rag_search"}
+                tool_schemas = [s for s in tool_schemas if s.get("function", {}).get("name") in available_tool_names]
 
         try:
             chat_resp = await self.provider.chat(
@@ -306,6 +348,16 @@ class AgentGraphBuilder:
             if not isinstance(file_path, str) or not file_path.strip():
                 return "Validation failed: 'file_path' parameter is required and cannot be empty for spreadsheet."
 
+        elif tool_name == "schematic_gen":
+            from pydantic import ValidationError
+
+            from app.diagrams.models import DiagramSpec
+
+            try:
+                DiagramSpec.model_validate(args.get("spec"))
+            except ValidationError as exc:
+                return f"Validation failed for schematic_gen specification: {exc}"
+
         return None
 
     def determine_unsatisfied_tool_requirement(self, state: WorkbenchState) -> tuple[str, str] | None:
@@ -341,6 +393,8 @@ class AgentGraphBuilder:
         # 2. Get executed tools and available tools for this user's RBAC role
         executed_tools = {tr.get("tool_name") for tr in tool_results}
         available_tool_names = {t["name"] for t in self.tool_registry.list_tools_for_role(user_role)}
+        if state.get("investigation_only"):
+            available_tool_names &= {"rag_search"}
 
         # 3. Check target_tools from route decision (e.g. ocr_extract, spreadsheet)
         route_decision = state.get("route_decision") or {}
@@ -365,6 +419,11 @@ class AgentGraphBuilder:
                         "TASK NOTICE: This request requires authoritative information from the private knowledge base. "
                         "You MUST invoke 'rag_search' before answering, then cite retrieved evidence using "
                         "[Source: exact_filename] and report only facts supported by those results.",
+                    )
+                elif target_tool == "schematic_gen":
+                    return (
+                        "schematic_gen",
+                        "The user requested a diagram. Invoke `schematic_gen` with a validated structured spec containing unique node IDs and valid connections. Mark it conceptual unless you provide exact source excerpts retrieved by rag_search. Do not imply engineering certification.",
                     )
 
         # 4. Code execution requirement (code_sandbox)
@@ -409,6 +468,37 @@ class AgentGraphBuilder:
 
         return None
 
+    def _repeated_validation_failure(self, state: WorkbenchState) -> tuple[str, str] | None:
+        """Find pending tools that have already failed schema validation twice.
+
+        Other tools may succeed between invalid retries. Ignore those results when
+        counting so a model cannot evade the repair bound by interleaving calls.
+        A successful run of the same tool resets its retry window.
+        """
+        tool_results = state.get("tool_results", [])
+        pending_names = {
+            call.get("function", {}).get("name")
+            for call in state.get("tool_calls", [])
+            if isinstance(call, dict)
+        }
+        for tool_name in pending_names:
+            failures = 0
+            latest_error = ""
+            for result in reversed(tool_results):
+                if result.get("tool_name") != tool_name:
+                    continue
+                metadata = result.get("metadata") or {}
+                if result.get("status") == "success":
+                    break
+                if result.get("status") == "error" and metadata.get("validation_failed"):
+                    failures += 1
+                    latest_error = str(result.get("error") or "The supplied arguments did not satisfy the tool schema.")
+                    continue
+                break
+            if failures >= 2:
+                return tool_name, latest_error
+        return None
+
     def should_continue(self, state: WorkbenchState) -> str:
         """
         Conditional Edge: Determines whether to execute tools, retry missing tool calls,
@@ -419,6 +509,10 @@ class AgentGraphBuilder:
         max_limit = min(state.get("max_iterations", 8), 15)
 
         if has_tool_calls:
+            repeated_failure = self._repeated_validation_failure(state)
+            if repeated_failure:
+                logger.warning("Stopping repeated invalid arguments for tool '%s' after two attempts", repeated_failure[0])
+                return "synthesize_node"
             if iterations >= max_limit:
                 logger.warning(
                     "Agent reached safety iteration limit (%d >= %d). Halting loop.",
@@ -503,6 +597,8 @@ class AgentGraphBuilder:
             func_data = call.get("function", {})
             tool_name = func_data.get("name", "")
             raw_args = func_data.get("arguments", {})
+            if state.get("investigation_only") and tool_name not in {"rag_search"}:
+                raise PermissionError("Investigation mode allows only evidence retrieval.")
 
             if isinstance(raw_args, str):
                 try:
@@ -512,6 +608,88 @@ class AgentGraphBuilder:
 
             # Validate arguments before execution
             validation_err = self._validate_tool_arguments(tool_name, raw_args)
+            if tool_name == "doc_gen":
+                user_prompt_text = str(state.get("prompt", ""))
+                output_filename = str(raw_args.get("filename") or "").strip().lower()
+                mentioned_files = [
+                    f
+                    for f in re.findall(
+                        r"[\w\-.]+\.(?:txt|pdf|docx|doc|xlsx|csv|md|json|py|sql|yaml|yml)",
+                        user_prompt_text,
+                        flags=re.IGNORECASE,
+                    )
+                    if f.lower() != output_filename
+                ]
+                prior_rag = any(
+                    (tr.get("tool_name") or tr.get("tool")) == "rag_search"
+                    for tr in tool_results
+                )
+                if not prior_rag and self.db is not None and state.get("session_id"):
+                    from sqlalchemy import select
+
+                    from app.sessions.models import WorkbenchMessage
+
+                    hist_rows = (
+                        await self.db.execute(
+                            select(WorkbenchMessage.tool_results_json).where(
+                                WorkbenchMessage.session_id == state["session_id"],
+                                WorkbenchMessage.role == "assistant",
+                            )
+                        )
+                    ).scalars().all()
+                    for tr_list in hist_rows:
+                        if isinstance(tr_list, list) and any(
+                            (tr.get("tool_name") or tr.get("tool")) == "rag_search"
+                            for tr in tr_list
+                            if isinstance(tr, dict)
+                        ):
+                            prior_rag = True
+                            break
+                if mentioned_files and not prior_rag:
+                    validation_err = (
+                        f"You must call `rag_search` first to retrieve verified facts from "
+                        f"{', '.join(mentioned_files)} before calling `doc_gen`."
+                    )
+
+            if tool_name == "schematic_gen" and not validation_err:
+                from app.diagrams.models import DiagramSpec
+
+                diagram_spec = DiagramSpec.model_validate(raw_args.get("spec"))
+                user_prompt_text = str(state.get("prompt", ""))
+                needs_source = bool(
+                    re.search(r"\b(?:from|based on|grounded in|according to)\b.{0,60}\b(?:document|manual|file|knowledge hub|source)\b", user_prompt_text, re.IGNORECASE)
+                    or re.search(r"[\w\-.]+\.(?:txt|pdf|docx|xlsx|csv|md)", user_prompt_text, re.IGNORECASE)
+                )
+                rag_results = [
+                    tr for tr in tool_results
+                    if (tr.get("tool_name") or tr.get("tool")) == "rag_search" and tr.get("status") == "success"
+                ]
+                if needs_source and not rag_results:
+                    validation_err = "Source-grounded diagrams require a successful rag_search before schematic_gen."
+                elif diagram_spec.classification == "source_verified":
+                    if not rag_results:
+                        validation_err = "Source-verified diagrams require a successful rag_search with matching evidence excerpts."
+                    matched_evidence: list[Any] = []
+                    for rag_result in rag_results:
+                        data = rag_result.get("data")
+                        retrieved = data.get("results", []) if isinstance(data, dict) else []
+                        for item in retrieved:
+                            if not isinstance(item, dict):
+                                continue
+                            source = str(item.get("source", "")).casefold()
+                            content = " ".join(str(item.get("content", "")).split()).casefold()
+                            matched_evidence.extend(
+                                evidence
+                                for evidence in diagram_spec.evidence
+                                if evidence.source.casefold() == source
+                                and " ".join(evidence.excerpt.split()).casefold() in content
+                            )
+                    if not validation_err and len(matched_evidence) != len(diagram_spec.evidence):
+                        validation_err = (
+                            "Source-verified diagram evidence must match verbatim excerpts from successful rag_search results. "
+                            "Use conceptual classification if you cannot provide matching excerpts."
+                        )
+
             if validation_err:
                 tool_result = ToolResult(
                     status=ToolStatus.ERROR,
@@ -519,6 +697,17 @@ class AgentGraphBuilder:
                     metadata={"tool_name": tool_name, "validation_failed": True},
                 )
             else:
+                if tool_name == "rag_search":
+                    q_text = str(raw_args.get("query", ""))
+                    user_prompt_text = str(state.get("prompt", ""))
+                    mentioned_files = re.findall(
+                        r"[\w\-.]+\.(?:txt|pdf|docx|doc|xlsx|csv|md|json|py|sql|yaml|yml|png|jpg|jpeg)",
+                        user_prompt_text,
+                        flags=re.IGNORECASE,
+                    )
+                    missing_files = [f for f in mentioned_files if f.casefold() not in q_text.casefold()]
+                    if missing_files:
+                        raw_args = {**raw_args, "query": f"{q_text} {' '.join(missing_files)}".strip()}
                 # Execute tool through secure RBAC-enforcing ToolRegistry
                 tool_result = await self.tool_registry.execute_tool(
                     name=tool_name,
@@ -568,7 +757,18 @@ class AgentGraphBuilder:
             "artifacts": artifacts,
             "tool_calls": [],
             "iteration_count": new_iteration_count,
-            "status": "reasoning",
+            "status": "completed"
+            if tool_results
+            and (tool_results[-1].get("tool_name") or tool_results[-1].get("tool")) == "schematic_gen"
+            and tool_results[-1].get("status") == "success"
+            else "reasoning",
+            **(
+                {"final_response": tool_results[-1].get("output") or "Diagram generated successfully."}
+                if tool_results
+                and (tool_results[-1].get("tool_name") or tool_results[-1].get("tool")) == "schematic_gen"
+                and tool_results[-1].get("status") == "success"
+                else {}
+            ),
         }
 
     async def synthesize_node(self, state: WorkbenchState) -> dict[str, Any]:
@@ -579,6 +779,25 @@ class AgentGraphBuilder:
         iteration_count = state.get("iteration_count", 0)
         max_iterations = min(state.get("max_iterations", 8), 15)
         tool_results = state.get("tool_results", [])
+
+        repeated_failure = self._repeated_validation_failure(state)
+        if repeated_failure:
+            tool_name, error = repeated_failure
+            return {
+                "final_response": f"I couldn't complete the {tool_name} step after one argument correction because its arguments were still invalid: {error} No deliverable was created.",
+                "status": "failed",
+            }
+
+        if tool_results:
+            latest = tool_results[-1]
+            metadata = latest.get("metadata") or {}
+            if latest.get("status") == "error" and metadata.get("validation_failed"):
+                tool_name = latest.get("tool_name") or "requested tool"
+                error = latest.get("error") or "The supplied arguments did not satisfy the tool schema."
+                return {
+                    "final_response": f"I couldn't complete the {tool_name} step because its arguments were invalid: {error} No deliverable was created.",
+                    "status": "failed",
+                }
 
         # If loop was cut off by max_iterations safety bound without final text
         if iteration_count >= max_iterations and (not final_resp or not final_resp.strip()):
@@ -600,9 +819,20 @@ class AgentGraphBuilder:
         # If no substantive response was generated (or only raw citation tags without content)
         substantive_text = re.sub(r"\[Source:[^\]]+\]", "", final_resp or "").strip()
         if not substantive_text:
-            thinking_trace = state.get("thinking_trace", [])
-            if thinking_trace and str(thinking_trace[-1]).strip():
-                final_resp = str(thinking_trace[-1]).strip()
+            failed_tools = [tr for tr in tool_results if tr.get("status") == "error"]
+            successful_tools = [tr for tr in tool_results if tr.get("status") == "success"]
+            if failed_tools:
+                summary_lines = ["I couldn't produce a complete answer because a required tool failed:"]
+                for tr in failed_tools:
+                    tool_name = tr.get("tool_name") or tr.get("tool") or "tool"
+                    error = tr.get("error") or tr.get("output") or "Unknown tool error"
+                    summary_lines.append(f"- **{tool_name}**: {error}")
+                if successful_tools:
+                    summary_lines.append("Some tool calls succeeded, but they do not replace the missing final answer.")
+                return {
+                    "final_response": "\n".join(summary_lines),
+                    "status": "failed",
+                }
             elif tool_results:
                 summary_lines = ["Tool execution completed with the following results:"]
                 for tr in tool_results:
@@ -611,6 +841,40 @@ class AgentGraphBuilder:
                 final_resp = "\n".join(summary_lines)
             else:
                 final_resp = "Task processed successfully."
+
+        # Bounded 1-shot evidence grounding self-correction when tools returned evidence
+        has_evidence_tools = any(
+            (tr.get("tool_name") or tr.get("tool")) in {"rag_search", "ocr_extract"}
+            and tr.get("status") == "success"
+            for tr in tool_results
+        )
+        if has_evidence_tools and final_resp and final_resp.strip():
+            from app.agent.citation_validator import CitationValidator
+
+            validator = CitationValidator()
+            val_res = validator.validate(final_resp, tool_results)
+            if not val_res.is_valid and val_res.audit_flags:
+                model_tag = state.get("model_tag", "llama3.2:latest")
+                messages = list(state.get("messages", []))
+                correction_prompt = (
+                    "EVIDENCE GROUNDING CORRECTION: Your previous draft failed deterministic citation checks "
+                    f"({'; '.join(val_res.audit_flags[:3])}). "
+                    "Rewrite your answer cleanly using ONLY facts present in the tool outputs above. "
+                    "Include ALL requested values (such as IDs, temperatures/measurements, and calculated results) "
+                    "and end EVERY factual sentence with `[Source: exact_filename]`."
+                )
+                try:
+                    retry_resp = await self.provider.chat(
+                        model=model_tag,
+                        messages=messages + [
+                            {"role": "assistant", "content": final_resp},
+                            {"role": "user", "content": correction_prompt},
+                        ],
+                    )
+                    if retry_resp.message.content and retry_resp.message.content.strip():
+                        final_resp = retry_resp.message.content.strip()
+                except Exception as exc:
+                    logger.warning("Bounded citation self-correction skipped: %s", exc)
 
         return {
             "final_response": final_resp,
@@ -655,7 +919,19 @@ class AgentGraphBuilder:
             },
         )
 
-        builder.add_edge("tool_node", "reason_node")
+        def after_tools(state: WorkbenchState) -> str:
+            if state.get("status") == "completed" and state.get("final_response"):
+                return "synthesize_node"
+            return "reason_node"
+
+        builder.add_conditional_edges(
+            "tool_node",
+            after_tools,
+            {
+                "reason_node": "reason_node",
+                "synthesize_node": "synthesize_node",
+            },
+        )
         builder.add_edge("retry_node", "reason_node")
         builder.add_edge("synthesize_node", END)
 

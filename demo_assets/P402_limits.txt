@@ -1,0 +1,3 @@
+Northstar Works | Synthetic training document | Procedure NW-42
+Pump P-402 bearing temperature limit is 75 C during continuous operation.
+Record any reading above the limit for supervisor review. A temperature reading alone cannot establish the cause.

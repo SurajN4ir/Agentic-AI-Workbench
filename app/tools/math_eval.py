@@ -6,8 +6,10 @@ Never uses python eval() or exec().
 Provides step-by-step mathematical reasoning and LaTeX rendering.
 """
 
+import ast
+import math
 import re
-from typing import Literal
+from typing import Any, Literal
 
 import sympy as sp
 from pydantic import Field
@@ -32,6 +34,58 @@ class MathEvalResult(ToolResult):
     latex: str | None = None
 
 
+def _formula(text: str, symbols: dict[str, Any]) -> Any:
+    """Build only known mathematical nodes. Never evaluate input as Python."""
+    if len(text) > 512:
+        raise ValueError("Formula too long")
+    tree = ast.parse(text, mode="eval")
+    if sum(1 for _ in ast.walk(tree)) > 100:
+        raise ValueError("Formula too complex")
+    functions = {
+        "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "sqrt": sp.sqrt,
+        "exp": sp.exp, "log": sp.log, "abs": sp.Abs, "Abs": sp.Abs,
+        "min": sp.Min, "max": sp.Max, "sum": sp.Add, "Eq": sp.Eq,
+        "asin": sp.asin, "acos": sp.acos, "atan": sp.atan,
+    }
+
+    def build(node: ast.AST) -> Any:
+        if isinstance(node, ast.Constant) and type(node.value) in (float, int):
+            if not math.isfinite(node.value) or abs(node.value) > 1e100:
+                raise ValueError("Number outside supported range")
+            return sp.Integer(node.value) if isinstance(node.value, int) else sp.Float(node.value)
+        if isinstance(node, ast.Name) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,31}", node.id):
+            return {"pi": sp.pi, "E": sp.E}.get(node.id, symbols.get(node.id, sp.Symbol(node.id)))
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd | ast.USub):
+            value = build(node.operand)
+            return -value if isinstance(node.op, ast.USub) else value
+        if isinstance(node, ast.BinOp):
+            left, right = build(node.left), build(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.Div):
+                return left / right
+            if isinstance(node.op, ast.Pow):
+                if right.is_number and (not right.is_real or abs(right) > 100):
+                    raise ValueError("Exponent outside supported range")
+                return sp.Pow(left, right, evaluate=False)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            fn = functions.get(node.func.id)
+            if fn is not None and 1 <= len(node.args) <= 16:
+                return fn(*(build(arg) for arg in node.args))
+        raise ValueError("Use numbers, variables, arithmetic and supported math functions only")
+
+    if sum(isinstance(n, ast.Pow) for n in ast.walk(tree)) > 6:
+        raise ValueError("Too many powers")
+    for n in ast.walk(tree):
+        if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow) and sum(isinstance(x, ast.Pow) for x in ast.walk(n)) > 1:
+            raise ValueError("Nested powers are unsupported")
+    return build(tree.body)
+
+
 def evaluate_math(input_data: MathEvalInput) -> MathEvalResult:
     """Executes symbolic math calculation safely without code evaluation."""
     expr_str = input_data.expression.strip()
@@ -53,11 +107,11 @@ def evaluate_math(input_data: MathEvalInput) -> MathEvalResult:
     try:
         if "=" in expr_str and not expr_str.startswith("Eq("):
             parts = expr_str.split("=", 1)
-            lhs = sp.sympify(parts[0].strip(), locals=sympy_symbols, evaluate=False)
-            rhs = sp.sympify(parts[1].strip(), locals=sympy_symbols, evaluate=False)
+            lhs = _formula(parts[0].strip(), sympy_symbols)
+            rhs = _formula(parts[1].strip(), sympy_symbols)
             parsed_expr = sp.Eq(lhs, rhs)
         else:
-            parsed_expr = sp.sympify(expr_str, locals=sympy_symbols, evaluate=False)
+            parsed_expr = _formula(expr_str, sympy_symbols)
         steps.append(f"Parsed Expression: {parsed_expr}")
     except Exception as e:
         return MathEvalResult(

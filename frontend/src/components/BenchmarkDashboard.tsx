@@ -357,7 +357,7 @@ export const BenchmarkDashboard: React.FC<BenchmarkDashboardProps> = ({ currentU
 
           <div className="text-[11px] text-neutral-500 flex items-center gap-1.5">
             <Shield className="h-3.5 w-3.5 text-emerald-400" />
-            Air-Gapped Sovereign Enforcement
+            Recorded benchmark results (not an isolation certification)
           </div>
         </div>
 
@@ -430,19 +430,19 @@ export const BenchmarkDashboard: React.FC<BenchmarkDashboardProps> = ({ currentU
           {/* 4. Security Violations */}
           <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4 flex flex-col justify-between shadow-sm">
             <div className="flex items-center justify-between text-neutral-400 mb-2">
-              <span className="text-xs font-medium">Security Invariants</span>
+              <span className="text-xs font-medium">Recorded Security Checks</span>
               <Shield className="h-4 w-4 text-emerald-400" />
             </div>
             <div>
               <div className="text-2xl font-bold tracking-tight text-emerald-400 font-mono">
-                {selectedRun?.security_violations === 0 ? '0 VIOLATIONS' : `${selectedRun?.security_violations} BREACHES`}
+                {selectedRun?.security_violations === 0 ? '0 RECORDED' : `${selectedRun?.security_violations} RECORDED`}
               </div>
               <p className="text-[11px] text-neutral-400 font-mono mt-1">
-                Zero Host Traversal &middot; Egress Blocked
+                Counts from this benchmark run only
               </p>
             </div>
             <div className="text-[10px] text-emerald-500/90 font-mono mt-3">
-              Fail-Closed Isolation: 100% Verified
+              Host and container isolation not verified here
             </div>
           </div>
 

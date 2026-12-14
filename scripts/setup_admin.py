@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import uuid
 
 from app.config import get_settings
-from app.database import AsyncSessionLocal
+from app.database import AsyncSessionLocal, init_db
 from app.identity.models import User
 from app.identity.service import hash_password
 from sqlalchemy import select
@@ -47,7 +47,8 @@ def prompt_password(label: str) -> str:
 
 async def main() -> None:
     # Validate environment settings on startup
-    _ = get_settings()
+    if get_settings().database_backend == "sqlite":
+        await init_db()
     print("\n=== Sovereign Workbench — First-Run Admin Setup ===\n")
     print("This script creates the initial admin account.")
     print("Run it once after: alembic upgrade head\n")
