@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api/client'
+import type { CitationDetail } from '../types/workbench'
 import type { IndustrialAssetItem } from './AssetRegistry'
 import { AlertCircle, CheckCircle2, Download, FileSearch, History, Play, ShieldCheck, Sparkles } from 'lucide-react'
 
@@ -10,7 +11,32 @@ interface SearchHit {
   similarity: number
 }
 
+// Only compare a single explicit observation with a matching, attributed limit.
+function compareTemperature(asset: string, symptom: string, hits: SearchHit[]) {
+  const readings = [...symptom.matchAll(/\b((?:bearing|oil|motor|winding) temperature) (?:reached|is|was|at|measured at) (-?\d{1,4}(?:\.\d{1,3})?)\s*°?C\b/gi)]
+  if (!asset.trim() || readings.length !== 1 || symptom.match(/-?\d+(?:\.\d+)?\s*°?[CFK]\b/gi)?.length !== 1) return ''
+  const [, quantity, reading] = readings[0]
+  const limits = hits.flatMap(hit => hit.content.split(/\r?\n|(?<=\.)\s+/).flatMap(sentence => {
+    const m = sentence.trim().match(/^(?:pump |asset |unit )?([\w-]+) ((?:bearing|oil|motor|winding) temperature) (?:limit is|must not exceed|limit:)\s+(-?\d{1,4}(?:\.\d{1,3})?)\s*°?C\b/i)
+    return m && m[1].toLowerCase() === asset.trim().toLowerCase() && m[2].toLowerCase() === quantity.toLowerCase()
+      ? [{limit: m[3], source: hit.filename, sentence: sentence.trim()}] : []
+  }))
+  if (!limits.length || limits.some(item => Number(item.limit) !== Number(limits[0].limit))) return ''
+  const {limit, source, sentence} = limits[0]
+  const delta = Math.round(Number(reading) * 1000) - Math.round(Number(limit) * 1000)
+  const comparison = delta === 0 ? 'at the limit' : `${Math.abs(delta) / 1000} C ${delta > 0 ? "above" : "below"} the limit`
+  return [
+    'Calculated comparison of the reported reading with the retrieved limit',
+    `${quantity} of ${reading} C is ${comparison} (${reading} - ${limit} = ${delta / 1000} C).`,
+    `Source: ${source} — ${sentence}`,
+    'Confirm the operating conditions and cause with a supervisor before acting.',
+    '',
+  ].join('\n')
+}
+
 interface InvestigationResult {
+  sessionId: string
+  citations: CitationDetail[]
   assetCode: string
   symptom: string
   evidenceHits: SearchHit[]
@@ -23,7 +49,7 @@ interface InvestigationResult {
 
 interface IncidentInvestigationProps {
   initialAsset?: IndustrialAssetItem | null
-  onSubmitApproval: (target: string, action: string, evidence: string) => void
+  onSubmitApproval: (target: string, action: string, evidence: string, session: string, citations: CitationDetail[]) => void
   onOpenWorkbench: (prompt: string) => void
 }
 
@@ -83,6 +109,9 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
   const runInvestigation = async () => {
     if (!symptom.trim()) return
     setRunning(true)
+    setResult(null)
+    setSavedId(null)
+    setSaveNote(null)
     setError(null)
     const t0 = performance.now()
     const steps: InvestigationResult['steps'] = []
@@ -100,7 +129,8 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         headers,
         body: JSON.stringify({ query: `${assetCode} ${symptom}`, top_k: 4 }),
       })
-      const searchData = searchRes.ok ? await searchRes.json() : { results: [] }
+      if (!searchRes.ok) throw new Error(`Evidence search failed (HTTP ${searchRes.status}). Retry the investigation.`)
+      const searchData = await searchRes.json()
       const hits: SearchHit[] = Array.isArray(searchData.results) ? searchData.results : []
       steps.push({
         label: '1. Hybrid RAG Retrieval',
@@ -120,45 +150,68 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         headers,
         body: JSON.stringify({
           prompt: agentPrompt,
+          investigation_only: true,
           session_id: `inv_${Date.now().toString(36)}`,
           role_override: 'reasoning',
         }),
       })
       const agentData = await agentRes.json()
       if (!agentRes.ok) throw new Error(agentData.detail || `Agent error (${agentRes.status})`)
+      if (agentData.status !== 'completed' || !agentData.response?.trim()) {
+        throw new Error('The agent did not complete the investigation. Check the local model and retry.')
+      }
+      const verified = agentData.citations_verified === true && agentData.citation_details?.some(
+        (citation: { status: string }) => citation.status === 'SUPPORTED'
+      ) === true
 
+      const failures = (agentData.tool_results ?? [])
+        .filter((tool: { status: string }) => tool.status === 'error')
+        .map((tool: { tool_name: string }) => tool.tool_name)
+      const warning = failures.length ? `Tool errors (${failures.join(', ')}). Verify the analysis manually.` : ''
       steps.push({
         label: '2. LangGraph Agent Synthesis',
-        status: 'done',
+        status: warning || agentData.evidence_fallback_used ? 'warn' : 'done',
         detail: `Model: ${agentData.model_used || 'local'} · Tool calls: ${agentData.tool_calls_count ?? 0}`,
       })
       steps.push({
         label: '3. Unit-Aware Citation Guard',
-        status: agentData.citations_verified ? 'done' : 'warn',
+        status: verified ? 'done' : 'warn',
         detail:
-          agentData.citations_verified === true
-            ? 'All cited values and sources verified.'
+          verified
+            ? 'Source citations matched retrieved evidence. Review the conclusions.'
             : 'Some claims flagged or ungrounded; review evidence carefully.',
       })
 
+      const comparison = compareTemperature(assetCode, symptom, hits)
+      const analysis = [
+        comparison, warning,
+        !verified || warning
+          ? 'Root cause undetermined. Model conclusions withheld pending evidence review.'
+          : agentData.evidence_fallback_used
+            ? 'Evidence excerpt only. The model analysis could not be verified.'
+            : 'Agent response. Confirm hypotheses independently.',
+        verified && !warning ? agentData.response : '',
+      ].filter(Boolean).join('\n')
       const resObj: InvestigationResult = {
+        sessionId: agentData.session_id,
+        citations: agentData.citation_details ?? [],
         assetCode,
         symptom,
         evidenceHits: hits,
-        analysis: agentData.response || '',
-        citationsVerified: agentData.citations_verified ?? null,
+        analysis,
+        citationsVerified: verified,
         modelUsed: agentData.model_used || 'local',
         durationMs: Math.round(performance.now() - t0),
         steps,
       }
       setResult(resObj)
       setSavedId(null); setSaveNote(null)
-      // Persist the investigation (evidence + verbatim agent analysis) for audit/report export.
+      // Keep unsupported claims out of saved reports and approval requests.
       try {
         const saved = await api.createInvestigation({
           asset_code: assetCode, symptom, evidence: hits,
-          analysis: agentData.response || '', citations_verified: agentData.citations_verified ?? null,
-          model_used: agentData.model_used || 'local', session_id: `inv_${Date.now().toString(36)}`,
+          analysis, citations_verified: verified,
+          model_used: agentData.model_used || 'local', session_id: agentData.session_id,
         })
         setSavedId(saved.id)
         setSaveNote(`Saved as investigation ${saved.id.slice(0, 8)} — exportable as a Markdown report.`)
@@ -188,7 +241,7 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         </div>
 
         {error && (
-          <div className="rounded-xl border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-300">
+          <div role="alert" className="rounded-xl border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-300">
             {error}
           </div>
         )}
@@ -282,7 +335,9 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
                       onSubmitApproval(
                         result.assetCode,
                         `Incident corrective action for ${result.assetCode}`,
-                        result.analysis.slice(0, 1200)
+                        result.analysis.slice(0, 1200),
+                        result.sessionId,
+                        result.citations
                       )
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-amber-600/50 bg-amber-950/40 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50"

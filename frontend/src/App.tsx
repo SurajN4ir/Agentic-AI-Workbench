@@ -1,3 +1,6 @@
+import { Deliverables } from './components/Deliverables'
+import { DatasetChart, metrics, snapshotChart, initialView, type ChartView, type Profile } from './components/DatasetChart'
+import { MarkdownRenderer } from './components/MarkdownRenderer'
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { api } from './api/client'
 import type { HealthStatus, User } from './types/auth'
@@ -5,15 +8,13 @@ import type { ArtifactInfo, CitationDetail, RouteDecision, ToolResultItem } from
 import {
   Shield,
   Server,
-  User as UserIcon,
+  Search,
   LogOut,
   Cpu,
   Database,
   Terminal,
   FileText,
   Download,
-  CheckCircle2,
-  XCircle,
   AlertTriangle,
   Sparkles,
   Award,
@@ -64,14 +65,14 @@ type ChatConversation = {
   messages: ChatMessage[]
 }
 
-const createSessionId = () => 'session_' + Math.random().toString(36).substring(2, 9)
+const createSessionId = () => 'session_' + crypto.randomUUID()
 
 export const App: React.FC = () => {
   // Auth & System Health
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [ready, setReady] = useState<HealthStatus | null>(null)
   const [currentUser, setCurrentUser] = useState<User | null>(null)
-  const [username, setUsername] = useState('admin')
+  const [username, setUsername] = useState(['8002','8003'].includes(location.port) ? 'demo' : '')
   const [password, setPassword] = useState('')
   const [loginError, setLoginError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -79,8 +80,53 @@ export const App: React.FC = () => {
   const [tempToken, setTempToken] = useState<string | null>(null)
   const [totpCode, setTotpCode] = useState('')
 
-  // Active application area.
+  const [filter, setFilter] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && searchRef.current) {
+        event.preventDefault()
+        searchRef.current.focus()
+        searchRef.current.select()
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [])
+  const matches = (text: string) => text.toLowerCase().includes(filter.trim().toLowerCase())
+  const sections = [
+    { key: 'files', label: 'Deliverables', icon: FileText, title: 'Deliverables' },
+    { key: 'workbench', label: 'Chat', icon: MessageSquare, title: 'Chat' },
+    { key: 'overview', label: 'Operations Center', icon: LayoutDashboard, title: 'Operations Center' },
+    { key: 'knowledge', label: 'Knowledge Hub', icon: BookOpen, title: 'Knowledge Hub' },
+    { key: 'investigation', label: 'Incident Investigation', icon: FileSearch, title: 'Incident Investigation' },
+    { key: 'telemetry', label: 'Data and Telemetry', icon: BarChart3, title: 'Data & Telemetry' },
+    { key: 'vision', label: 'Vision Inspection', icon: Eye, title: 'Vision & OCR' },
+    { key: 'assets', label: 'Asset Registry', icon: Wrench, title: 'Asset Registry' },
+    { key: 'sandbox', label: 'Tools and Math', icon: Terminal, title: 'Calculations' },
+    { key: 'pipeline', label: 'Pipeline Inspector', icon: GitBranch, title: 'Pipeline Inspector' },
+    { key: 'approvals', label: 'Approvals', icon: ShieldCheck, title: 'Approvals' },
+    { key: 'models', label: 'Model Manager', icon: Cpu, title: 'Model Manager' },
+    { key: 'benchmarks', label: 'Evaluations', icon: Award, title: 'Evaluations' },
+    { key: 'observability', label: 'Observability', icon: Activity, title: 'Observability & Audit' },
+    { key: 'governance', label: 'Governance', icon: ShieldCheck, title: 'Governance & Access' },
+    { key: 'integrations', label: 'Security and integrations', icon: Shield, title: 'Security & integrations' },
+  ] as const
+  const authorized = sections.filter(item => currentUser?.role === 'admin' || !['models','integrations'].includes(item.key))
+  const visibleSections = authorized.filter(item => matches(item.title + ' ' + item.label))
+  const groups = [
+    {name:'AI Chat', keys:['workbench']},
+    {name:'Overview',keys:['overview']},
+    {name:'Knowledge Hub',keys:['knowledge']},
+    {name:'Workflows & Tasks',keys:['approvals','investigation','assets','pipeline']},
+    {name:'Data & Files',keys:['telemetry','vision','sandbox']},
+    {name:'Deliverables',keys:['files']},
+    {name:'Security & Audit',keys:['observability','benchmarks',...(currentUser?.role==='admin'?[]:['governance'])]},
+    ...(currentUser?.role==='admin'?[{name:'Administration',keys:['governance','models','integrations']}]:[])
+  ]
+
   const [activeTab, setActiveTab] = useState<
+    | 'files'
     | 'overview'
     | 'workbench'
     | 'knowledge'
@@ -97,6 +143,9 @@ export const App: React.FC = () => {
     | 'governance'
     | 'integrations'
   >('workbench')
+  const group = groups.find(g=>g.keys.includes(activeTab))
+  const controllerRef = useRef<AbortController|null>(null)
+  const [chatNotice,setChatNotice] = useState('')
   const [selectedAssetForInvestigation, setSelectedAssetForInvestigation] = useState<IndustrialAssetItem | null>(null)
 
   // Approval submission modal state
@@ -108,6 +157,7 @@ export const App: React.FC = () => {
   const [approvalArtifact, setApprovalArtifact] = useState<string>('')
   const [approvalBusy, setApprovalBusy] = useState(false)
   const [approvalNotice, setApprovalNotice] = useState<string | null>(null)
+  const [approvalSource, setApprovalSource] = useState<{session: string | null; citations: CitationDetail[]}>({session: null, citations: []})
 
   // Workbench State
   const [prompt, setPrompt] = useState('')
@@ -159,36 +209,27 @@ export const App: React.FC = () => {
   }, [svgPreviewArtifact?.filename, svgPreviewArtifact?.session_id])
 
   // Docker Sandbox State
-  const [sandboxCode, setSandboxCode] = useState([
-    '# Industrial Telemetry & Tolerance Verification',
-    'sensor_readings = [',
-    '    {"asset": "P-101", "pressure_psi": 145.2, "temp_c": 68.4},',
-    '    {"asset": "P-102", "pressure_psi": 142.8, "temp_c": 71.0},',
-    '    {"asset": "T-900", "pressure_psi": 87.6,  "temp_c": 54.2},',
-    ']',
-    '',
-    'avg_psi = sum(r["pressure_psi"] for r in sensor_readings) / len(sensor_readings)',
-    'max_psi = max(r["pressure_psi"] for r in sensor_readings)',
-    '',
-    'print("=== SOVEREIGN WORKBENCH DOCKER AUDIT ===")',
-    'for r in sensor_readings:',
-    '    asset = r["asset"]',
-    '    psi = r["pressure_psi"]',
-    '    temp = r["temp_c"]',
-    '    status = "ALERT" if psi > 140 else "NORMAL"',
-    '    print(f"[{status}] Asset {asset}: {psi} PSI, {temp} C")',
-    '',
-    'print()',
-    'print(f"Average System Pressure: {avg_psi:.2f} PSI")',
-    'print(f"Peak Monitored Pressure: {max_psi:.2f} PSI")',
-    'print("Docker container execution status: PASS (network=none, 512MB RAM)")',
-  ].join('\n'))
+  const [sandboxCode, setSandboxCode] = useState('')
+  const [canRunCode, setCanRunCode] = useState(false)
+  useEffect(() => {
+    if (!currentUser) return
+    const controller = new AbortController()
+    fetch('/api/v1/tools', {headers: {Authorization: 'Bearer ' + api.getToken()}, signal: controller.signal})
+      .then(res => res.ok ? res.json() : [])
+      .then(tools => setCanRunCode(tools.some((tool: {name:string}) => tool.name === 'code_sandbox')))
+      .catch(() => setCanRunCode(false))
+    return () => controller.abort()
+  }, [currentUser])
   const [sandboxOutput, setSandboxOutput] = useState<string | null>(null)
   const [sandboxBusy, setSandboxBusy] = useState(false)
   // Math & Sandbox Quick Tester
-  const [mathExpr, setMathExpr] = useState('integrate(x**2 * sin(x), x)')
-  const [mathOperation, setMathOperation] = useState('integrate')
+  const [mathExpr, setMathExpr] = useState('')
+  const [mathOperation, setMathOperation] = useState('evaluate')
   const [mathOutput, setMathOutput] = useState<string | null>(null)
+  const [dataset,setDataset] = useState<Profile|null>(null)
+  const [chartView,setChartView] = useState(initialView)
+  const [chartStatus,setChartStatus] = useState<string|null>(null)
+  const [includeChart,setIncludeChart] = useState(true)
   const [showArtifactForm, setShowArtifactForm] = useState(false)
   const [artifactFormat, setArtifactFormat] = useState<'docx' | 'xlsx' | 'pptx' | 'pdf'>('docx')
   const [artifactTitle, setArtifactTitle] = useState('Engineering report')
@@ -211,17 +252,19 @@ export const App: React.FC = () => {
     return () => clearInterval(timer)
   }, [])
 
-  // Hydrate persistent sessions from backend DB (fallback to localStorage cache)
+  const selection = useRef(0)
+  // Restore only the authenticated account from the database.
   useEffect(() => {
     if (!currentUser) {
       setConversations([])
       return
     }
     let cancelled = false
+    const request = ++selection.current
     const hydrate = async () => {
       try {
         const remote = await api.listSessions(30)
-        if (!cancelled && remote.length > 0) {
+        if (!cancelled && request === selection.current && remote.length > 0) {
           const mapped: ChatConversation[] = remote.map((s) => ({
             id: s.id,
             title: s.title || 'Investigation',
@@ -230,7 +273,7 @@ export const App: React.FC = () => {
           setConversations(mapped)
           setCurrentSessionId(mapped[0].id)
           const detail = await api.getSessionDetail(mapped[0].id).catch(() => null)
-          if (!cancelled && detail) {
+          if (!cancelled && request === selection.current && detail) {
             const loadedMsgs: ChatMessage[] = detail.messages.map((m) => ({
               id: m.id,
               role: m.role,
@@ -245,40 +288,30 @@ export const App: React.FC = () => {
             )
             const lastAns = [...loadedMsgs].reverse().find((m) => m.role === 'assistant')
             setCitationDetails(lastAns?.citations ?? [])
-            void api.listArtifacts(mapped[0].id).then(setSessionArtifacts).catch(() => setSessionArtifacts([]))
+            const savedChart = detail.session.chart_state
+            if (savedChart?.document_id) {
+              const savedView = (savedChart.view as ChartView | undefined) ?? initialView
+              setChartView(savedView)
+              void api.profileKnowledgeDocument(savedChart.document_id).then((prof) => {
+                if (request === selection.current) {
+                  setDataset(prof)
+                  setIncludeChart(true)
+                }
+              }).catch(() => undefined)
+            }
+            void api.listArtifacts(mapped[0].id).then(files=>{if(request===selection.current)setSessionArtifacts(files)}).catch(()=>{if(request===selection.current)setSessionArtifacts([])})
           }
           return
         }
       } catch {
-        // fallback to localStorage below
-      }
-      try {
-        const saved = localStorage.getItem(`sovereign_chats_${currentUser.username}`)
-        if (!cancelled && saved) {
-          const parsed = JSON.parse(saved)
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setConversations(parsed)
-            setCurrentSessionId(parsed[0].id)
-          }
-        }
-      } catch {
-        // ignore storage errors
+        if (!cancelled) setAgentStatus('Could not load saved conversations. Refresh to retry.')
       }
     }
     void hydrate()
     return () => {
       cancelled = true
     }
-  }, [currentUser?.username])
-
-  useEffect(() => {
-    if (!currentUser) return
-    try {
-      localStorage.setItem(`sovereign_chats_${currentUser.username}`, JSON.stringify(conversations))
-    } catch {
-      // ignore storage errors
-    }
-  }, [conversations, currentUser?.username])
+  }, [currentUser?.id])
 
   const updateConversation = (sessionId: string, update: (conversation: ChatConversation) => ChatConversation) => {
     setConversations((previous) => previous.map((conversation) =>
@@ -286,7 +319,70 @@ export const App: React.FC = () => {
     ))
   }
 
+  const chartSaveTimerRef = useRef<number | null>(null)
+  const selectDataset = (data: Profile | null, nextView?: ChartView, persist: boolean = false) => {
+    const resolvedView = nextView ?? initialView
+    setDataset(data)
+    setChartView(resolvedView)
+    setIncludeChart(true)
+    setAttachedFile(null)
+    setArtifactContent('')
+    setChartStatus(null)
+    if (persist && currentUser) {
+      if (data?.document_id) {
+        void api.updateSessionChartState(currentSessionId, {
+          document_id: data.document_id,
+          filename: data.filename,
+          view: resolvedView,
+        }).catch(() => undefined)
+      } else if (data === null) {
+        void api.updateSessionChartState(currentSessionId, {
+          document_id: null,
+          filename: null,
+          view: null,
+        }).catch(() => undefined)
+      }
+    }
+  }
+  const handleChartViewChange = (nextView: ChartView) => {
+    setChartView(nextView)
+    if (dataset?.document_id && currentUser) {
+      if (chartSaveTimerRef.current) window.clearTimeout(chartSaveTimerRef.current)
+      const docId = dataset.document_id
+      const fname = dataset.filename
+      const sid = currentSessionId
+      chartSaveTimerRef.current = window.setTimeout(() => {
+        void api.updateSessionChartState(sid, { document_id: docId, filename: fname, view: nextView }).catch(() => undefined)
+      }, 300)
+    }
+  }
+  const chartReport = () => {
+    if (!dataset) return
+    setArtifactFormat('docx')
+    setArtifactTitle('Data report')
+    setArtifactContent([`Source: ${dataset.filename} | ${dataset.preview.rows.length} preview rows`,
+      ...metrics(dataset).map(c=>`${c.name} | min ${c.min} | mean ${Number(c.mean.toPrecision(6))} | max ${c.max}`)].join('\n'))
+    setIncludeChart(true)
+    setArtifactError(null)
+    setShowArtifactForm(true)
+  }
+  const resetChatContext = () => {
+    selection.current++
+    setChatNotice('')
+    selectDataset(null)
+    setActiveTab('workbench')
+    setAttachedFile(null)
+    setSelectedCitation(null)
+    setArtifactContent('')
+    setArtifactTitle('Engineering report')
+    setArtifactFormat('docx')
+    setArtifactError(null)
+    setShowArtifactForm(false)
+    setApprovalNotice(null)
+  }
+
   const handleNewChat = () => {
+    resetChatContext()
     const id = createSessionId()
     setConversations((previous) => [{ id, title: 'New chat', messages: [] }, ...previous].slice(0, 30))
     setCurrentSessionId(id)
@@ -299,6 +395,9 @@ export const App: React.FC = () => {
   }
 
   const handleSelectConversation = (conversation: ChatConversation) => {
+    if (agentRunning || uploadingAttachment) return
+    resetChatContext()
+    const request = selection.current
     setCurrentSessionId(conversation.id)
     setPrompt('')
     setSessionArtifacts([])
@@ -307,6 +406,7 @@ export const App: React.FC = () => {
     setLiveTools([])
     if (conversation.messages.length === 0) {
       void api.getSessionDetail(conversation.id).then((detail) => {
+        if (request !== selection.current) return
         const loadedMsgs: ChatMessage[] = detail.messages.map((m) => ({
           id: m.id,
           role: m.role,
@@ -319,14 +419,57 @@ export const App: React.FC = () => {
         updateConversation(conversation.id, (prev) => ({ ...prev, messages: loadedMsgs }))
         const lastAns = [...loadedMsgs].reverse().find((m) => m.role === 'assistant')
         setCitationDetails(lastAns?.citations ?? [])
-      }).catch(() => setCitationDetails([]))
+        const savedChart = detail.session.chart_state
+        if (savedChart?.document_id) {
+          const savedView = (savedChart.view as ChartView | undefined) ?? initialView
+          setChartView(savedView)
+          void api.profileKnowledgeDocument(savedChart.document_id).then((prof) => {
+            if (request === selection.current) {
+              setDataset(prof)
+              setIncludeChart(true)
+            }
+          }).catch(() => undefined)
+        }
+      }).catch(() => { if(request === selection.current) setChatNotice("Could not load this conversation.") })
     } else {
       const lastAnswer = [...conversation.messages].reverse().find((message) => message.role === 'assistant')
       setCitationDetails(lastAnswer?.citations ?? [])
+      void api.getSessionDetail(conversation.id).then((detail) => {
+        if (request !== selection.current) return
+        const savedChart = detail.session.chart_state
+        if (savedChart?.document_id) {
+          const savedView = (savedChart.view as ChartView | undefined) ?? initialView
+          setChartView(savedView)
+          void api.profileKnowledgeDocument(savedChart.document_id).then((prof) => {
+            if (request === selection.current) {
+              setDataset(prof)
+              setIncludeChart(true)
+            }
+          }).catch(() => undefined)
+        }
+      }).catch(() => undefined)
     }
-    void api.listArtifacts(conversation.id).then(setSessionArtifacts).catch(() => setSessionArtifacts([]))
+    void api.listArtifacts(conversation.id).then(files=>{if(request===selection.current)setSessionArtifacts(files)}).catch(()=>{if(request===selection.current)setSessionArtifacts([])})
   }
 
+
+  const editChat = async (chat:ChatConversation, remove:boolean) => {
+    setChatNotice('')
+    try {
+      if (remove) {
+        if (!window.confirm('Delete this conversation history? Generated files will remain available.')) return
+        await api.deleteSession(chat.id)
+        setConversations(rows=>rows.filter(c=>c.id!==chat.id))
+        if(chat.id===currentSessionId) handleNewChat()
+      } else {
+        const title=window.prompt('Conversation title',chat.title)?.trim()
+        if(!title || title===chat.title) return
+        if(title.length>200) throw new Error('Use up to 200 characters.')
+        const saved=await api.renameSession(chat.id,title)
+        updateConversation(chat.id,c=>({...c,title:saved}))
+      }
+    } catch(e) {setChatNotice(e instanceof Error?e.message:'Could not update the conversation.')}
+  }
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -366,7 +509,8 @@ export const App: React.FC = () => {
 
   const handleLogout = async () => {
     await api.logout()
-    setCurrentUser(null)
+    // Discard in-flight requests, previews and drafts before the next profile signs in.
+    window.location.reload()
   }
 
   // --- Attach & Index File Directly From Chat ---
@@ -374,6 +518,7 @@ export const App: React.FC = () => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    selectDataset(null)
     setUploadingAttachment(true)
     setAgentStatus(`Queueing multimodal ingestion for '${file.name}'...`)
     try {
@@ -388,10 +533,22 @@ export const App: React.FC = () => {
       if (job.status === 'failed') {
         throw new Error(job.error_message || 'Background ingestion failed')
       }
-      let chunkCount = 1
-      if (job.document_id) {
-        const docDetail = await api.getKnowledgeDocument(job.document_id).catch(() => null)
-        if (docDetail) chunkCount = docDetail.total_chunks
+      if (job.status !== 'completed' || !job.document_id) {
+        setAgentStatus('Indexing is still unconfirmed. Check Knowledge Hub before asking about this file.')
+        return
+      }
+      const docDetail = await api.getKnowledgeDocument(job.document_id)
+      const chunkCount = docDetail.total_chunks
+      if (docDetail.status !== 'indexed' || !(chunkCount > 0)) {
+        throw new Error(docDetail.error_message || 'No searchable text was indexed.')
+      }
+      if (/\.(csv|xlsx)$/i.test(file.name)) {
+        try {
+          const prof = await api.profileDataset(file)
+          selectDataset({ ...prof, document_id: job.document_id ?? undefined }, initialView, Boolean(job.document_id))
+        } catch {
+          setChartStatus('Indexed, but chart preview failed. Check the header and numeric columns.')
+        }
       }
       setAttachedFile({ filename: job.filename || file.name, chunks: chunkCount })
       setAgentStatus(`Indexed '${job.filename || file.name}' (${chunkCount} chunks). Ask your question below.`)
@@ -405,13 +562,25 @@ export const App: React.FC = () => {
 
   // --- Run Agent with SSE Streaming ---
   const handleExecuteAgent = async () => {
-    if (!prompt.trim() || agentRunning) return
+    if (!prompt.trim() || agentRunning || uploadingAttachment) return
 
     const rawPrompt = prompt.trim()
-    const submittedPrompt =
+    let submittedPrompt =
       attachedFile && !rawPrompt.toLowerCase().includes(attachedFile.filename.toLowerCase())
         ? `${rawPrompt} (Refer to '${attachedFile.filename}')`
         : rawPrompt
+    if (
+      dataset &&
+      !submittedPrompt.includes('[Displayed Chart Context:') &&
+      !submittedPrompt.includes('already-computed telemetry summary') &&
+      /\b(graph|graphs|chart|charts|plot|above|this data|dataset|readings|metric|metrics)\b/i.test(submittedPrompt)
+    ) {
+      const colSummary = metrics(dataset)
+        .slice(0, 6)
+        .map((c) => `${c.name}: min=${c.min}, mean=${Number(c.mean.toPrecision(4))}, max=${c.max}`)
+        .join('; ')
+      submittedPrompt += `\n\n[Displayed Chart Context: file='${dataset.filename}', chart='${chartView.kind}', metric='${chartView.metric || 'normalized top 4'}', rows=${dataset.rows}, stats=(${colSummary})]`
+    }
     const assistantMessageId = `assistant_${Date.now()}`
     const userMessage: ChatMessage = { id: `user_${Date.now()}`, role: 'user', content: submittedPrompt }
     const assistantMessage: ChatMessage = { id: assistantMessageId, role: 'assistant', content: '' }
@@ -437,6 +606,8 @@ export const App: React.FC = () => {
     setCitationDetails([])
     setSelectedCitation(null)
 
+    const controller = new AbortController()
+    controllerRef.current = controller
     try {
       await api.streamAgentTask(
         submittedPrompt,
@@ -450,6 +621,26 @@ export const App: React.FC = () => {
             setAgentStatus(`Executing tool: ${data.name}...`)
           } else if (event === 'tool_result') {
             setLiveTools((prev) => [...prev, data])
+          } else if (event === 'token_reset') {
+            updateConversation(currentSessionId, (conversation) => ({
+              ...conversation,
+              messages: conversation.messages.map((message) =>
+                message.id === assistantMessageId ? { ...message, content: '' } : message,
+              ),
+            }))
+          } else if (event === 'token') {
+            const delta = typeof data?.delta === 'string' ? data.delta : ''
+            if (delta) {
+              setAgentStatus('Streaming response...')
+              updateConversation(currentSessionId, (conversation) => ({
+                ...conversation,
+                messages: conversation.messages.map((message) =>
+                  message.id === assistantMessageId
+                    ? { ...message, content: message.content + delta }
+                    : message,
+                ),
+              }))
+            }
           } else if (event === 'done') {
             setAgentStatus(`Task finished (${data.status}) in ${data.duration_ms}ms`)
             if (data.citation_details) {
@@ -488,13 +679,15 @@ export const App: React.FC = () => {
         },
         roleOverride === 'auto' ? undefined : roleOverride,
         currentSessionId,
+        controller.signal,
       )
 
       // Fetch artifacts generated during task
-      const arts = await api.listArtifacts(currentSessionId)
-      setSessionArtifacts(arts)
+      await api.listArtifacts(currentSessionId).then(setSessionArtifacts).catch(() =>
+        setAgentStatus('Answer received. File list unavailable. Reopen this chat to retry.')
+      )
     } catch (err) {
-      const errorMessage = `I couldn't complete that request: ${err instanceof Error ? err.message : String(err)}`
+      const errorMessage = controller.signal.aborted ? 'Generation stopped. Review completed tool actions before retrying.' : `I couldn't complete that request: ${err instanceof Error ? err.message : String(err)}`
       setAgentStatus(errorMessage)
       updateConversation(currentSessionId, (conversation) => ({
         ...conversation,
@@ -504,6 +697,7 @@ export const App: React.FC = () => {
         ),
       }))
     } finally {
+      controllerRef.current = null
       setAgentRunning(false)
     }
   }
@@ -531,30 +725,35 @@ export const App: React.FC = () => {
     setArtifactError(null)
     try {
       const filename = artifactTitle.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'report'
+      const chart_png = includeChart && dataset && document.querySelector('svg[data-dataset-plot]') ? await snapshotChart() : undefined
       let payload: Parameters<typeof api.generateArtifact>[0]
       if (artifactFormat === 'xlsx') {
-        const rows = artifactContent.split(/\r?\n/).filter((line) => line.trim()).map((line) => line.split('\t').map((cell) => cell.trim()))
+        const rows = chart_png && dataset ? [dataset.preview.headers,...dataset.preview.rows].map(row=>row.map(cell=>/^[=+@]/.test(cell)?"'"+cell:cell)) : artifactContent.split(/\r?\n/).filter((line) => line.trim()).map((line) => line.split('\t').map((cell) => cell.trim()))
         const headers = rows.shift() ?? []
         if (headers.length < 1 || rows.length < 1 || rows.some((row) => row.length !== headers.length)) {
           throw new Error('For XLSX, enter tab-separated rows: first line column headers, then one data row per line. Every row must have the same number of columns.')
         }
         payload = {
           format: 'xlsx', session_id: currentSessionId, filename: `${filename}.xlsx`,
-          spreadsheet_spec: { filename: `${filename}.xlsx`, sheets: [{ name: artifactTitle.trim().slice(0, 31), headers, rows }] },
+          spreadsheet_spec: { chart_png, filename: `${filename}.xlsx`, sheets: [{ name: artifactTitle.trim().slice(0, 31), headers, rows }] },
         }
       } else {
         const outputName = `${filename}.${artifactFormat}`
-        const report = { title: artifactTitle.trim(), filename: outputName, sections: [{ heading: 'Report', body: artifactContent.trim() }] }
+        const report = { chart_png, title: artifactTitle.trim(), filename: outputName, sections: [{ heading: 'Report', body: artifactContent.trim() }] }
         payload = {
           format: artifactFormat, session_id: currentSessionId, filename: outputName,
           ...(artifactFormat === 'pptx' ? { presentation_spec: report } : { report_spec: report }),
         }
       }
       const created = await api.generateArtifact(payload)
+      updateConversation(currentSessionId, (conversation) => conversation.messages.length
+        ? conversation
+        : { ...conversation, title: created.filename })
       const artifacts = await api.listArtifacts(currentSessionId)
       setSessionArtifacts(artifacts.some((item) => item.filename === created.filename) ? artifacts : [created, ...artifacts])
       setAgentStatus(`Created ${created.filename} (${created.size_bytes.toLocaleString()} bytes). Use its download button to save it.`)
       setShowArtifactForm(false)
+      setActiveTab('workbench')
     } catch (err) {
       setArtifactError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -609,109 +808,43 @@ export const App: React.FC = () => {
         }),
       })
       const data = await res.json()
-      if (res.ok) {
+      if (res.ok && data.status !== 'error') {
         setMathOutput(data.output || data.result_text || JSON.stringify(data.data, null, 2))
       } else {
-        setMathOutput(`Error: ${data.detail || 'Evaluation failed'}`)
+        setMathOutput(`Error: ${data.error || data.detail || 'Evaluation failed'}`)
       }
     } catch (err) {
       setMathOutput(`Error: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
-  // --- Render Synthesized Response with Interactive Clickable Citation Badges ---
-  const renderResponseWithCitations = (text: string, citations: CitationDetail[] = citationDetails) => {
-    const citationRegex = /(\[(?:Source(?:\s+\d+)?:?\s*)?[a-zA-Z0-9_\-.]+\.(?:pdf|docx|xlsx|csv|txt|png|jpg|jpeg|webp|tiff|bmp)(?:\s*[,|]\s*(?:Page|p\.?):?\s*\d+)?(?:[^\]]*)?\])/gi
-    const parts = text.split(citationRegex)
-
-    return parts.map((part, index) => {
-      if (part.match(citationRegex)) {
-        const matched = citations.find(
-          (d) =>
-            d.citation_text.toLowerCase() === part.toLowerCase() ||
-            part.toLowerCase().includes(d.source_file.toLowerCase())
-        )
-
-        const isSupported = matched?.status === 'SUPPORTED'
-        const isMismatch = matched?.status === 'UNSUPPORTED_NUMERIC'
-        const isFabricated =
-          matched?.status === 'FABRICATED_SOURCE' ||
-          matched?.status === 'FABRICATED_PAGE' ||
-          matched?.status === 'EMPTY_RETRIEVAL'
-
-        return (
-          <button
-            key={index}
-            type="button"
-            onClick={() => {
-              if (matched) {
-                setSelectedCitation(matched)
-              } else {
-                setSelectedCitation({
-                  citation_text: part,
-                  source_file: part.replace(/[[\]]/g, ''),
-                  associated_sentence: '',
-                  status: 'UNVERIFIABLE_SEMANTIC',
-                  reason: 'Citation inspected directly from synthesized response.',
-                })
-              }
-            }}
-            className={`inline-flex items-center gap-1 mx-1 px-2 py-0.5 rounded text-xs font-mono font-medium transition-all cursor-pointer border ${
-              isSupported
-                ? 'bg-emerald-950/80 text-emerald-300 border-emerald-700 hover:bg-emerald-900 shadow-sm'
-                : isMismatch
-                ? 'bg-amber-950/80 text-amber-300 border-amber-700 hover:bg-amber-900 shadow-sm'
-                : isFabricated
-                ? 'bg-red-950/80 text-red-300 border-red-700 hover:bg-red-900 shadow-sm'
-                : 'bg-neutral-800 text-blue-300 border-neutral-700 hover:bg-neutral-700 shadow-sm'
-            }`}
-            title="Click to inspect source chunk, dense/sparse similarity, and grounding evidence"
-          >
-            {isSupported ? (
-              <CheckCircle2 className="h-3 w-3 text-emerald-400" />
-            ) : isMismatch ? (
-              <AlertTriangle className="h-3 w-3 text-amber-400" />
-            ) : isFabricated ? (
-              <XCircle className="h-3 w-3 text-red-400" />
-            ) : (
-              <FileText className="h-3 w-3 text-blue-400" />
-            )}
-            <span>{part}</span>
-          </button>
-        )
-      }
-      return <span key={index}>{part}</span>
-    })
-  }
-
   return (
-    <div className="min-h-screen w-full bg-black text-white flex flex-col font-sans selection:bg-neutral-800">
+    <div className="h-dvh overflow-hidden w-full bg-black text-white flex flex-col font-sans selection:bg-neutral-800">
       {/* Top Sovereign Navigation Header */}
-      <header className="border-b border-neutral-800 bg-neutral-950 px-6 py-3.5 flex items-center justify-between">
+      <header className="border-b border-neutral-800 bg-neutral-950 px-3 md:px-6 py-3.5 flex items-center justify-between">
         <div className="flex items-center gap-3">
-          <div className="h-9 w-9 rounded-lg bg-neutral-900 border border-neutral-700 flex items-center justify-center">
-            <Shield className="h-5 w-5 text-white" />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold tracking-tight text-white leading-tight flex items-center gap-2">
-              ADAMN Workbench
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 font-mono">
-                LOCAL-FIRST
-              </span>
-            </h1>
-            <p className="text-xs text-neutral-400">
-              Sovereign Industrial Agentic AI Workbench &middot; Local-First Monolith
-            </p>
-          </div>
+          <svg width="38" height="38" viewBox="0 0 44 44" aria-hidden="true" fill="#ffca54">
+            <path d="M21 2 27 13 13 40H1Z"/><path fill="#ffdf8e" d="M29 17 42 40H31L24 27Z"/><path d="M20 32H24L28 40H16Z"/>
+          </svg>
+          <div><h1 className="font-bold tracking-widest">ADAMN</h1>
+          <p className="hidden sm:block text-xs text-neutral-400">Sovereign AI Workbench</p></div>
         </div>
+        {currentUser && <label className="finder">
+          <Search size={16}/><input ref={searchRef} type="search" value={filter} onChange={e => setFilter(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Escape') setFilter('')
+              if (e.key === 'Enter') {
+                const chat = conversations.find(c => matches(c.title))
+                if (visibleSections.length) setActiveTab(visibleSections[0].key)
+                else if (chat && !agentRunning && !uploadingAttachment) handleSelectConversation(chat)
+                setFilter('')
+              }
+            }} placeholder="Find tools and recent chats" aria-label="Find tools and recent chats"/><kbd>Ctrl K</kbd>
+        </label>}
 
         {/* Health Monitors & Status */}
         <div className="flex items-center gap-2.5 text-xs font-mono">
-          <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-cyan-950/50 border border-cyan-800/60 text-cyan-300">
-            <Lock className="h-3 w-3" />
-            <span>NO EXTERNAL API</span>
-          </div>
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
+          <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
             <Server className="h-3.5 w-3.5 text-neutral-400" />
             <span className="text-neutral-400">API:</span>
             <span className={health?.status === 'ok' ? 'text-emerald-400' : 'text-amber-400'}>
@@ -719,23 +852,23 @@ export const App: React.FC = () => {
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
+          <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
             <Database className="h-3.5 w-3.5 text-neutral-400" />
-            <span className="text-neutral-400">pgvector:</span>
+            <span className="text-neutral-400">Database:</span>
             <span className={ready?.database === 'ok' ? 'text-emerald-400' : 'text-neutral-500'}>
               {ready?.database ?? 'standby'}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
+          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded bg-neutral-900 border border-neutral-800">
             <Cpu className={`h-3.5 w-3.5 ${ready?.ollama === "ok" ? "text-emerald-400" : "text-amber-400"}`} />
             <span className="text-neutral-400">Ollama:</span>
-            <span className={`font-semibold ${ready?.ollama === "ok" ? "text-emerald-400" : "text-amber-400"}`}>{ready?.ollama === "ok" ? "Online (GPU)" : (ready?.ollama ?? "standby")}</span>
+            <span className={`font-semibold ${ready?.ollama === "ok" ? "text-emerald-400" : "text-amber-400"}`}>{ready?.ollama === "ok" ? "Online" : (ready?.ollama ?? "standby")}</span>
           </div>
 
           {currentUser ? (
             <div className="flex items-center gap-3 pl-2 border-l border-neutral-800">
-              <div className="flex items-center gap-2">
+              <div className="flex md:hidden items-center gap-2">
                 <div className="h-6 w-6 rounded-full bg-slate-700 flex items-center justify-center text-xs font-bold text-white uppercase">
                   {currentUser.username[0]}
                 </div>
@@ -759,16 +892,16 @@ export const App: React.FC = () => {
       {/* Main Workspace Body */}
       {!currentUser ? (
         /* Login Card */
-        <div className="flex-1 flex items-center justify-center p-6">
-          <div className="w-full max-w-sm rounded-xl border border-neutral-800 bg-neutral-950 p-6 shadow-2xl">
-            <div className="flex items-center gap-2 mb-4">
-              <UserIcon className="h-5 w-5 text-neutral-400" />
-              <h2 className="text-lg font-semibold text-white">Sovereign Sign In</h2>
-            </div>
-            <p className="text-xs text-neutral-400 mb-6">
-              Enter your local on-premise credentials to access the workbench.
-            </p>
-
+        <div className="entry">
+          <div className="intro">
+            <span className="eyebrow">ADAMN / INDUSTRIAL INTELLIGENCE</span>
+            <h2>From documents<br/>to <em>decisions.</em></h2>
+            <p>Ask questions across your files, inspect sources and create reports with local AI.</p>
+          </div>
+          <div className="login-panel">
+            <Lock size={22} className="text-amber-300 mb-5"/>
+            <h2 className="text-2xl font-semibold tracking-tight">Sign in</h2>
+            <p className="text-sm text-neutral-400 mt-2 mb-6">{location.port === '8003' ? 'Use your practice profile and saved password.' : location.port === '8002' ? 'Use the password shown in the demo terminal.' : 'Enter your local workbench credentials.'}</p>
             {loginError && (
               <div className="mb-4 rounded-lg bg-red-950/60 border border-red-800/80 p-3 text-xs text-red-300">
                 {loginError}
@@ -846,9 +979,10 @@ export const App: React.FC = () => {
         </div>
       ) : (
         /* Authenticated conversational workspace */
-        <div className="flex min-h-0 flex-1 overflow-hidden bg-[#212121]">
-          <aside className="flex w-[60px] shrink-0 flex-col border-r border-white/10 bg-[#171717] p-2 md:w-[264px] md:p-3">
+        <div className="flex min-h-0 flex-1 overflow-hidden bg-[#0e1115]">
+          <aside className="flex w-[60px] shrink-0 flex-col border-r border-white/10 bg-[#101419] p-2 md:w-[222px] xl:w-[245px] md:p-3">
             <button
+              disabled={agentRunning || uploadingAttachment}
               onClick={handleNewChat}
               aria-label="New chat"
               title="New chat"
@@ -858,129 +992,71 @@ export const App: React.FC = () => {
               <span className="hidden md:inline">New chat</span>
             </button>
 
-            <div className="space-y-1 overflow-y-auto pr-1">
-              <button onClick={() => setActiveTab('overview')} aria-label="Operations Center" title="Operations Center" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'overview' ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <LayoutDashboard className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Operations Center</span>
-              </button>
-              <button onClick={() => setActiveTab('workbench')} aria-label="Chat" title="Chat" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'workbench' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <MessageSquare className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Chat</span>
-              </button>
-              <button onClick={() => setActiveTab('knowledge')} aria-label="Knowledge Hub" title="Knowledge Hub" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'knowledge' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <BookOpen className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Knowledge Hub</span>
-              </button>
-              <button onClick={() => setActiveTab('telemetry')} aria-label="Data and Telemetry" title="Data & Telemetry" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'telemetry' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <BarChart3 className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Data & Telemetry</span>
-              </button>
-              <button onClick={() => setActiveTab('vision')} aria-label="Vision Inspection" title="Vision & OCR Studio" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'vision' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <Eye className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Vision & OCR</span>
-              </button>
-              <button onClick={() => setActiveTab('assets')} aria-label="Asset Registry" title="Asset Registry" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'assets' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <Wrench className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Asset Registry</span>
-              </button>
-              <button onClick={() => setActiveTab('investigation')} aria-label="Incident Investigation" title="AI Incident Investigation" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'investigation' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <FileSearch className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Incident Investigation</span>
-              </button>
-              <button onClick={() => setActiveTab('pipeline')} aria-label="Pipeline Inspector" title="Agent Pipeline Inspector" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'pipeline' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <GitBranch className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Pipeline Inspector</span>
-              </button>
-              <button onClick={() => setActiveTab('sandbox')} aria-label="Tools and Math" title="Tools & Math" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'sandbox' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <Terminal className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Code Sandbox</span>
-              </button>
-              <button onClick={() => setActiveTab('models')} aria-label="Model Manager" title="Local Model Manager" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'models' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <Cpu className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Model Manager</span>
-              </button>
-              <button onClick={() => setActiveTab('approvals')} aria-label="Approvals" title="Human Approvals" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'approvals' ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <ShieldCheck className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Approvals</span>
-              </button>
-              <button onClick={() => setActiveTab('benchmarks')} aria-label="Evaluations" title="Evaluations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'benchmarks' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <Award className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Evaluations</span>
-              </button>
-              <button onClick={() => setActiveTab('observability')} aria-label="Observability" title="System Observability & Audit" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'observability' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <Activity className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Observability & Audit</span>
-              </button>
-              <button onClick={() => setActiveTab('governance')} aria-label="Governance" title="AI Sovereignty, Governance & Access" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'governance' ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'text-neutral-300 hover:bg-white/5'}`}>
-                <ShieldCheck className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Governance & Access</span>
-              </button>
-              {currentUser.role === 'admin' && (
-                <button onClick={() => setActiveTab('integrations')} aria-label="Security and integrations" title="Security & integrations" className={`flex w-full items-center justify-center gap-3 rounded-lg px-2 py-2 text-sm md:justify-start md:px-3 ${activeTab === 'integrations' ? 'bg-white/10 text-white' : 'text-neutral-300 hover:bg-white/5'}`}>
-                  <Shield className="h-4 w-4 shrink-0" /><span className="hidden md:inline">Security & integrations</span>
+            <div className="rail-scroll"><nav className="modules">
+              {groups.map(g=>{
+                const item=authorized.find(x=>x.key===g.keys[0])
+                if(!item || filter.trim()) return null
+                const Icon=item.icon
+                return <button key={g.name} title={g.name} aria-label={g.keys.length===1?item.label:g.name}
+                  aria-current={g===group?'page':undefined} onClick={()=>setActiveTab(item.key)}>
+                  <Icon size={17}/><span className="hidden md:inline">{g.name}</span>
                 </button>
-              )}
-            </div>
-
-            <div className="mb-2 mt-8 hidden px-3 text-[11px] font-semibold uppercase tracking-wide text-neutral-500 md:block">Recent chats</div>
-            <div className="hidden min-h-0 flex-1 space-y-1 overflow-y-auto md:block">
-              {conversations.length === 0 && <p className="px-3 py-2 text-xs text-neutral-500">Your chats appear here during this session.</p>}
-              {conversations.map((conversation) => (
+              })}
+              {filter.trim() && visibleSections.map(item=><button key={item.key} onClick={()=>{setActiveTab(item.key);setFilter('')}}>{item.title}</button>)}
+              {!visibleSections.length && <p className="text-xs text-neutral-400 p-2">No tools found</p>}
+            </nav>
+            <div className="mb-2 mt-4 hidden px-3 text-[11px] font-semibold uppercase tracking-wide text-neutral-500 md:block">Recent chats</div>
+            {chatNotice && <p role="alert" className="p-2 text-xs text-amber-200">{chatNotice}</p>}
+            <div className="hidden space-y-1 md:block">
+              {conversations.length === 0 && <p className="px-3 py-2 text-xs text-neutral-500">No conversations yet.</p>}
+              {conversations.filter(c => matches(c.title)).map((conversation) => (
+                <div key={conversation.id} className="flex items-center">
                 <button
-                  key={conversation.id}
-                  onClick={() => handleSelectConversation(conversation)}
+                  disabled={agentRunning || uploadingAttachment}
+                  onClick={() => {handleSelectConversation(conversation); setFilter('')}}
                   title={conversation.title}
                   className={`flex w-full items-center gap-3 truncate rounded-lg px-3 py-2.5 text-left text-xs transition ${currentSessionId === conversation.id ? 'bg-white/10 text-white' : 'text-neutral-400 hover:bg-white/5 hover:text-neutral-200'}`}
                 >
                   <MessageSquare className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">{conversation.title}</span>
                 </button>
+                {conversation.title!=='New chat' && <details className="relative shrink-0 text-xs">
+                  <summary aria-label={'Manage '+conversation.title} className="cursor-pointer list-none p-2">•••</summary>
+                  <div className="absolute right-0 z-20 grid rounded-lg border border-white/20 bg-[#151a22] p-2 shadow-xl">
+                    <button className="p-2" disabled={agentRunning} onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');void editChat(conversation,false)}}>Rename</button>
+                    <button className="p-2 text-red-300" disabled={agentRunning} onClick={()=>void editChat(conversation,true)}>Delete</button>
+                  </div>
+                </details>}
+                </div>
               ))}
             </div>
 
-            <div className="mt-3 border-t border-white/10 pt-3">
+            </div>
+            <div className="mt-3 border-t border-white/10 pt-3 hidden md:block">
               <div className="flex items-center gap-3 rounded-lg px-2 py-2">
                 <div className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-700 text-xs font-semibold text-white">{currentUser.username[0].toUpperCase()}</div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium text-white">{currentUser.username}</div>
                   <div className="text-[10px] uppercase text-neutral-500">{currentUser.role}</div>
                 </div>
-                <span className="h-2 w-2 rounded-full bg-emerald-500" title="Authenticated" />
+                <button type="button" className="rounded-lg border border-white/15 px-2 py-1 text-xs text-amber-300 hover:bg-white/10" onClick={handleLogout} aria-label="Switch profile">Switch</button>
               </div>
             </div>
           </aside>
 
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4 md:px-6">
-              <div className="flex items-center gap-2 text-sm font-medium text-neutral-100">
-                {activeTab === 'overview'
-                  ? 'Operations Center'
-                  : activeTab === 'workbench'
-                  ? 'Workbench'
-                  : activeTab === 'knowledge'
-                  ? 'Knowledge Hub'
-                  : activeTab === 'telemetry'
-                  ? 'Data & Telemetry'
-                  : activeTab === 'vision'
-                  ? 'Vision & OCR Studio'
-                  : activeTab === 'assets'
-                  ? 'Asset Registry'
-                  : activeTab === 'investigation'
-                  ? 'AI Incident Investigation'
-                  : activeTab === 'pipeline'
-                  ? 'Pipeline Inspector'
-                  : activeTab === 'sandbox'
-                  ? 'Tools & Math'
-                  : activeTab === 'models'
-                  ? 'Model Manager'
-                  : activeTab === 'approvals'
-                  ? 'Human Approvals'
-                  : activeTab === 'benchmarks'
-                  ? 'Evaluations'
-                  : activeTab === 'observability'
-                  ? 'Observability & Audit'
-                  : activeTab === 'governance'
-                  ? 'Governance & Access'
-                  : 'Security & integrations'}
-                <span className="rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-normal text-neutral-400">LOCAL-FIRST</span>
-              </div>
-              <div className="flex items-center gap-3 text-[10px] text-neutral-500">
-                {activeTab === 'workbench' && (
-                  <span className="hidden rounded-full border border-emerald-800/70 bg-emerald-950/50 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 md:inline-flex items-center gap-1">
-                    <ShieldCheck className="h-3 w-3" /> RETRIEVAL GUARD: ACTIVE
-                  </span>
-                )}
-                <span className={health?.status === 'ok' ? 'text-emerald-400' : 'text-amber-400'}>API {health?.status ?? '...'}</span>
-                <span className="hidden sm:inline">{currentSessionId}</span>
-              </div>
-            </div>
-
+            {group && group.keys.length>1 && <nav aria-label={group.name+' tools'} className="flex shrink-0 gap-3 overflow-x-auto border-b border-white/10 px-6 py-3">
+              {authorized.filter(x=>group.keys.includes(x.key)).map(item=>
+                <button key={item.key} aria-label={item.label} aria-current={activeTab===item.key?'page':undefined}
+                  className="shrink-0 rounded-lg px-3 py-2 text-sm text-neutral-300 hover:bg-white/5 aria-[current=page]:bg-amber-300/10 aria-[current=page]:text-amber-200"
+                  onClick={()=>setActiveTab(item.key)}>{item.title}</button>)}
+            </nav>}
+            {activeTab==='files' && <Deliverables open={id=>{
+              const saved=conversations.find(c=>c.id===id)
+              const chat=saved??{id,title:'Saved files',messages:[]}
+              if(!saved)setConversations(previous=>[chat,...previous])
+              handleSelectConversation(chat)
+            }}/>}
             <Suspense fallback={<div className="flex flex-1 items-center justify-center p-8 text-sm text-neutral-400" role="status">Loading module…</div>}>
             {activeTab === 'overview' && (
               <OperationsOverview
@@ -1002,33 +1078,23 @@ export const App: React.FC = () => {
             {activeTab === 'workbench' && (
               <div className="flex min-h-0 flex-1 flex-col">
                 <div className="min-h-0 flex-1 overflow-y-auto">
-                  {currentConversation.messages.length === 0 ? (
-                    <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-center px-5 pb-10 pt-12">
-                      <div className="mb-8 text-center">
-                        <div className="mx-auto mb-5 flex h-12 w-12 items-center justify-center rounded-2xl border border-white/10 bg-white/5">
-                          <Sparkles className="h-6 w-6 text-emerald-300" />
-                        </div>
-                        <h2 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">What can I help you work on?</h2>
-                        <p className="mt-3 text-sm text-neutral-400">Ask about your local documents, analyze engineering data, or create a deliverable.</p>
+                  {chartStatus && <p className="mx-auto max-w-3xl p-3 text-xs text-amber-200">{chartStatus}</p>}
+                  {currentConversation.messages.length === 0 && !dataset ? (
+                    <div className="launch">
+                      <div className="text-center">
+                        <span className="eyebrow">A D A M N</span>
+                        <h2>Ask. Analyze. Create.</h2>
+                        <p className="text-sm text-neutral-400">Start with a document, a dataset or a question.</p>
                       </div>
-                      <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="actions">
                         {[
-                          ['Query your documents', 'Find a value or threshold in your uploaded files and cite its source.'],
-                          ['Attach & analyze a file', 'Upload a PDF, DOCX, CSV, XLSX, or TXT file directly with the paperclip button.'],
-                          ['Check a calculation', 'Work through an engineering equation with deterministic SymPy tools.'],
-                          ['Create a report', 'Generate a DOCX, XLSX, PPTX, or PDF deliverable.'],
-                        ].map(([title, hint]) => (
-                          <button
-                            key={title}
-                            onClick={() => {
-                              if (title === 'Create a report') setShowArtifactForm(true)
-                              else if (title === 'Attach & analyze a file') chatFileInputRef.current?.click()
-                              else setPrompt(`${title}: ${hint}`)
-                            }}
-                            className="rounded-2xl border border-white/10 bg-[#252525] p-4 text-left transition hover:border-white/20 hover:bg-[#2c2c2c]"
-                          >
-                            <span className="block text-sm font-medium text-neutral-100">{title}</span>
-                            <span className="mt-1 block text-xs leading-relaxed text-neutral-400">{hint}</span>
+                          {title:'Analyze a file', hint:'Upload and index a source', icon:FileSearch, run:()=>chatFileInputRef.current?.click()},
+                          {title:'Plot data', hint:'Explore CSV telemetry', icon:BarChart3, run:()=>setActiveTab('telemetry')},
+                          {title:'Investigate', hint:'Check an asset against limits', icon:Activity, run:()=>setActiveTab('investigation')},
+                          {title:'Create a report', hint:'Export Word, Excel, slides or PDF', icon:FileText, run:()=>setShowArtifactForm(true)},
+                        ].map(({title, hint, icon:Icon, run}) => (
+                          <button key={title} onClick={run} disabled={uploadingAttachment}>
+                            <Icon size={24}/><strong>{title}</strong><span>{hint}</span>
                           </button>
                         ))}
                       </div>
@@ -1053,7 +1119,7 @@ export const App: React.FC = () => {
                       )}
                     </div>
                   ) : (
-                    <div className="mx-auto max-w-3xl space-y-8 px-4 py-8 sm:px-6">
+                    <div className="mx-auto max-w-4xl space-y-8 px-5 py-8 sm:px-8">
                       {currentConversation.messages.map((message, index) => (
                         <div key={message.id} className={`flex gap-4 ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                           {message.role === 'assistant' && <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-700/80"><Sparkles className="h-4 w-4 text-white" /></div>}
@@ -1085,7 +1151,16 @@ export const App: React.FC = () => {
                               </div>
                             )}
                             {message.content ? (
-                              <div className="whitespace-pre-wrap text-[15px] leading-7">{message.role === 'assistant' ? renderResponseWithCitations(message.content, message.citations ?? []) : message.content}</div>
+                              message.role === 'assistant' ? (
+                                <MarkdownRenderer
+                                  content={message.content}
+                                  citations={message.citations ?? []}
+                                  onSelectCitation={setSelectedCitation}
+                                  streaming={agentRunning && index === currentConversation.messages.length - 1}
+                                />
+                              ) : (
+                                <div className="whitespace-pre-wrap break-words text-[15px] leading-7">{message.content}</div>
+                              )
                             ) : agentRunning && index === currentConversation.messages.length - 1 ? (
                               <div className="flex items-center gap-2 py-2 text-sm text-neutral-400"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" /> Thinking through the request...</div>
                             ) : null}
@@ -1102,11 +1177,26 @@ export const App: React.FC = () => {
                                 </div>
                               </details>
                             )}
+                            {message.role==='assistant' && message.content && <div className="mt-3 flex gap-4 text-xs text-neutral-400">
+                              <button onClick={async e=>{
+                                const button=e.currentTarget
+                                try {await navigator.clipboard.writeText(message.content);button.textContent='Copied'}
+                                catch {button.textContent='Select text to copy'}
+                              }}>Copy</button>
+                              <button onClick={()=>{
+                                const link=document.createElement('a')
+                                link.href=URL.createObjectURL(new Blob([message.content],{type:'text/markdown'}))
+                                link.download='answer.md'
+                                link.click()
+                                setTimeout(()=>URL.revokeObjectURL(link.href),10000)
+                              }}>Save Markdown</button>
+                              {index>0 && <button disabled={agentRunning} onClick={()=>setPrompt(currentConversation.messages[index-1].content)}>Edit prompt</button>}
+                            </div>}
                           </div>
                           {message.role === 'user' && <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-neutral-600 text-xs font-semibold text-white">{currentUser.username[0].toUpperCase()}</div>}
                         </div>
                       ))}
-                      {agentStatus && agentRunning && <div className="pl-12 text-xs text-neutral-500">{agentStatus}{routeDecision ? ` · ${routeDecision.role}` : ''}</div>}
+                      {dataset && <DatasetChart profile={dataset} view={chartView} change={handleChartViewChange} report={chartReport}/>}
                       {sessionArtifacts.length > 0 && (
                         <div className="ml-12 rounded-2xl border border-white/10 bg-white/[0.03] p-4">
                           <div className="mb-3 flex items-center justify-between gap-2">
@@ -1115,9 +1205,11 @@ export const App: React.FC = () => {
                               type="button"
                               onClick={() => {
                                 const lastAssistant = [...currentConversation.messages].reverse().find((m) => m.role === 'assistant')
-                                setApprovalTarget('Turbine Investigation Deliverable')
+                                setApprovalTarget(sessionArtifacts[0].filename)
+                                setApprovalActionType('publish_engineering_assessment')
+                                setApprovalSource({session: currentSessionId, citations: lastAssistant?.citations ?? []})
                                 setApprovalAction(`Publish official engineering assessment (${sessionArtifacts[0]?.filename})`)
-                                setApprovalEvidence(lastAssistant?.content?.slice(0, 1200) || 'Grounded findings verified against Knowledge Hub documents.')
+                                setApprovalEvidence(lastAssistant?.content?.slice(0, 1200) || '')
                                 setApprovalArtifact(sessionArtifacts[0]?.filename || '')
                                 setApprovalNotice(null)
                                 setShowApprovalModal(true)
@@ -1135,7 +1227,7 @@ export const App: React.FC = () => {
                           <div className="space-y-2">
                             {sessionArtifacts.map((artifact) => (
                               <div key={artifact.filename} className="flex items-center justify-between gap-4 rounded-xl bg-black/20 px-3 py-2.5 text-xs">
-                                <div className="min-w-0"><div className="truncate text-neutral-100">{artifact.filename}</div><div className="mt-0.5 text-neutral-500">{Math.round(artifact.size_bytes / 1024)} KB</div></div>
+                                <div className="min-w-0"><div className="truncate text-neutral-100">{artifact.filename}</div><div className="mt-0.5 text-neutral-500">{artifact.size_bytes < 1024 ? `${artifact.size_bytes} B` : `${(artifact.size_bytes / 1024).toFixed(1)} KB`}</div></div>
                                 <button onClick={() => void handleDownloadArtifact(artifact.filename)} className="shrink-0 rounded-lg border border-white/10 px-3 py-1.5 text-neutral-200 hover:bg-white/10">Download</button>
                               </div>
                             ))}
@@ -1146,9 +1238,10 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                <div className="shrink-0 bg-gradient-to-t from-[#212121] via-[#212121] to-transparent px-3 pb-3 pt-5 sm:px-6 sm:pb-5">
-                  <div className="mx-auto max-w-3xl">
-                    <div className="rounded-[28px] border border-white/15 bg-[#303030] shadow-xl shadow-black/20 focus-within:border-white/25">
+                <div className="shrink-0 bg-gradient-to-t from-[#0e1115] via-[#0e1115] to-transparent px-4 pb-4 pt-5 sm:px-8 sm:pb-6">
+                  <div className="mx-auto max-w-4xl">
+                    {agentStatus && <div role="status" className="mb-2 break-words text-xs text-neutral-300">{agentStatus}{agentRunning && routeDecision ? ` | ${routeDecision.role}` : ''}</div>}
+                    <div className="composer rounded-2xl border border-amber-300/40 bg-[#181c21] shadow-xl shadow-black/20 focus-within:border-amber-300">
                       {attachedFile && (() => {
                         const lower = attachedFile.filename.toLowerCase()
                         const chipStyle = lower.endsWith('.csv') || lower.endsWith('.xlsx')
@@ -1162,7 +1255,7 @@ export const App: React.FC = () => {
                               <Paperclip className="h-3.5 w-3.5" />
                               <span>Attached & indexed: <strong>{attachedFile.filename}</strong> ({attachedFile.chunks} chunks)</span>
                             </span>
-                            <button type="button" onClick={() => setAttachedFile(null)} className="text-neutral-400 hover:text-white">×</button>
+                            <button type="button" onClick={() => selectDataset(null, initialView, true)} className="text-neutral-400 hover:text-white">×</button>
                           </div>
                         )
                       })()}
@@ -1182,28 +1275,39 @@ export const App: React.FC = () => {
                             void handleExecuteAgent()
                           }
                         }}
-                        placeholder="Message your local workbench..."
+                        placeholder="Message ADAMN..."
                         aria-label="Message your local workbench"
                         className="max-h-48 min-h-[54px] w-full resize-y bg-transparent px-5 pb-2 pt-4 text-sm leading-6 text-white outline-none placeholder:text-neutral-400"
                       />
                       <div className="flex items-center justify-between gap-3 px-3 pb-3">
                         <div className="flex min-w-0 items-center gap-2">
-                          <button type="button" disabled={uploadingAttachment} onClick={() => chatFileInputRef.current?.click()} title="Attach and index a document into Knowledge Hub" aria-label="Attach file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10 disabled:opacity-50"><Paperclip className="h-4 w-4" /></button>
+                          <button type="button" disabled={uploadingAttachment} onClick={() => chatFileInputRef.current?.click()} title="Attach and index a document into Knowledge Hub" aria-label="Attach file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10 disabled:opacity-50"><Paperclip className="h-4 w-4" /><span className="hidden sm:inline">Attach</span></button>
                           <button type="button" onClick={() => {
                             setArtifactError(null)
                             const lastMsg = [...currentConversation.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
-                            if (lastMsg && !artifactContent.trim()) setArtifactContent(lastMsg.content)
+                            if (dataset) chartReport()
+                            if (lastMsg && (!artifactContent.trim() || dataset)) {
+                              const cleanBody = lastMsg.content.replace(/\n\n> \[!CAUTION\][\s\S]*$/i, '').trim()
+                              setArtifactContent(cleanBody)
+                            }
                             setShowArtifactForm(true)
-                          }} title="Create a downloadable report or spreadsheet" aria-label="Create a file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10"><FileText className="h-4 w-4" /></button>
+                          }} title="Create a downloadable report or spreadsheet" aria-label="Create a file" className="flex h-9 w-9 items-center justify-center rounded-full text-neutral-300 transition hover:bg-white/10"><FileText className="h-4 w-4" /><span className="hidden sm:inline">Export</span></button>
                           <select value={roleOverride} onChange={(event) => setRoleOverride(event.target.value)} aria-label="Routing mode" className="max-w-[190px] rounded-full border border-white/10 bg-transparent px-3 py-2 text-[11px] text-neutral-300 outline-none hover:bg-white/5">
                             <option value="auto">Auto routing</option>
                             <option value="reasoning">Reasoning model</option>
                             <option value="coding">Coding model</option>
                             <option value="vision">Vision / OCR model</option>
                           </select>
-                          <span className="hidden text-[10px] text-neutral-500 lg:inline">Local model · verify important answers</span>
+
                         </div>
-                        <button onClick={() => void handleExecuteAgent()} disabled={agentRunning || !prompt.trim()} aria-label={agentRunning ? 'Generating response' : 'Send message'} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-black transition hover:bg-neutral-200 disabled:cursor-not-allowed disabled:bg-neutral-600 disabled:text-neutral-400">
+                        <button onClick={() => {
+                          if (agentRunning) {
+                            controllerRef.current?.abort()
+                            void api.cancelAgentTask(currentSessionId)
+                          } else {
+                            void handleExecuteAgent()
+                          }
+                        }} disabled={!agentRunning && (uploadingAttachment || !prompt.trim())} aria-label={agentRunning ? 'Stop generation' : 'Send message'} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-300 text-black transition hover:bg-amber-200 disabled:cursor-not-allowed disabled:bg-neutral-600 disabled:text-neutral-400">
                           {agentRunning ? <span className="h-3 w-3 animate-pulse rounded-full bg-current" /> : <ArrowUp className="h-5 w-5" />}
                         </button>
                       </div>
@@ -1218,6 +1322,8 @@ export const App: React.FC = () => {
             {activeTab === 'knowledge' && <KnowledgeHub currentUser={currentUser} initialTarget={knowledgeTarget} onClearTarget={() => setKnowledgeTarget(null)} />}
             {activeTab === 'telemetry' && (
               <TelemetryAnalyzer
+                profile={dataset} onProfile={(p) => selectDataset(p, initialView, true)} view={chartView} change={handleChartViewChange} report={chartReport}
+                busy={uploadingAttachment || agentRunning} setBusy={setUploadingAttachment} status={chartStatus} setStatus={setChartStatus}
                 onSendToAI={(analysisPrompt) => {
                   setPrompt(analysisPrompt)
                   setActiveTab('workbench')
@@ -1227,78 +1333,10 @@ export const App: React.FC = () => {
 
             {activeTab === 'sandbox' && (
               <div className="flex-1 overflow-y-auto p-6">
-                <div className="mx-auto flex max-w-6xl flex-col gap-6 lg:flex-row">
-                  {/* Docker Container Sandbox */}
-                  <div className="w-full rounded-2xl border border-white/10 bg-[#202020] p-5 lg:w-3/5">
-                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
-                      <div>
-                        <h2 className="text-base font-semibold text-white">Isolated Docker Execution Sandbox</h2>
-                        <p className="mt-0.5 text-xs text-neutral-400">Untrusted Python code executes strictly inside an isolated container with zero host egress.</p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span className="rounded-full border border-emerald-500/30 bg-emerald-950/40 px-2.5 py-0.5 font-medium text-emerald-300">Docker: Active</span>
-                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-neutral-300">net: none</span>
-                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-neutral-300">mem: 512m</span>
-                        <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-neutral-300">uid: 1000</span>
-                      </div>
-                    </div>
-
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-xs font-medium text-neutral-300">Python Script (Session Workspace)</span>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setSandboxCode([
-                            '# Industrial Telemetry & Tolerance Verification',
-                            'sensor_readings = [',
-                            '    {"asset": "P-101", "pressure_psi": 145.2, "temp_c": 68.4},',
-                            '    {"asset": "P-102", "pressure_psi": 142.8, "temp_c": 71.0},',
-                            '    {"asset": "T-900", "pressure_psi": 87.6,  "temp_c": 54.2},',
-                            ']',
-                            '',
-                            'avg_psi = sum(r["pressure_psi"] for r in sensor_readings) / len(sensor_readings)',
-                            'max_psi = max(r["pressure_psi"] for r in sensor_readings)',
-                            '',
-                            'print("=== SOVEREIGN WORKBENCH DOCKER AUDIT ===")',
-                            'for r in sensor_readings:',
-                            '    asset = r["asset"]',
-                            '    psi = r["pressure_psi"]',
-                            '    temp = r["temp_c"]',
-                            '    status = "ALERT" if psi > 140 else "NORMAL"',
-                            '    print(f"[{status}] Asset {asset}: {psi} PSI, {temp} C")',
-                            '',
-                            'print()',
-                            'print(f"Average System Pressure: {avg_psi:.2f} PSI")',
-                            'print(f"Peak Monitored Pressure: {max_psi:.2f} PSI")',
-                            'print("Docker container execution status: PASS (network=none, 512MB RAM)")',
-                          ].join('\n'))}
-                          className="rounded-md bg-white/5 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-white/10"
-                        >
-                          Telemetry Sample
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSandboxCode([
-                            '# Engineering Fluid Dynamics: Reynolds Number Calculation',
-                            '# Re = (rho * v * D) / mu',
-                            'rho = 998.2    # Water density kg/m3',
-                            'v = 2.45       # Flow velocity m/s',
-                            'D = 0.15       # Pipe diameter meters',
-                            'mu = 0.001002  # Dynamic viscosity Pa.s',
-                            '',
-                            're = (rho * v * D) / mu',
-                            'regime = "TURBULENT (Re > 4000)" if re > 4000 else "LAMINAR (Re < 2300)"',
-                            'print(f"Calculated Reynolds Number: {re:,.2f}")',
-                            'print(f"Flow Regime: {regime}")',
-                            'print("Deterministic calculation verified inside container.")',
-                          ].join('\n'))}
-                          className="rounded-md bg-white/5 px-2.5 py-1 text-[11px] text-neutral-300 hover:bg-white/10"
-                        >
-                          Reynolds Number
-                        </button>
-                      </div>
-                    </div>
-
+                <div className="mx-auto flex max-w-3xl flex-col gap-5">
+                  {canRunCode && <details className="order-last rounded-2xl border border-white/10 bg-[#202020] p-5">
+                    <summary className="cursor-pointer font-medium">Advanced &middot; Run Python in Docker</summary>
+                    <p className="my-3 text-sm text-neutral-400">Requires the local Docker engine and configured image. Runs are blocked if either is unavailable.</p>
                     <textarea
                       value={sandboxCode}
                       onChange={(e) => setSandboxCode(e.target.value)}
@@ -1310,13 +1348,13 @@ export const App: React.FC = () => {
                     <div className="mt-3 flex items-center justify-between">
                       <button
                         onClick={handleRunSandboxCode}
-                        disabled={sandboxBusy}
+                        disabled={sandboxBusy || !sandboxCode.trim()}
                         className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-emerald-500 disabled:opacity-50"
                       >
                         <Terminal className="h-3.5 w-3.5" />
                         {sandboxBusy ? 'Running in Docker...' : 'Run in Isolated Docker Container'}
                       </button>
-                      <span className="text-[11px] text-neutral-400">Strict fail-closed security boundary</span>
+                      <span className="text-[11px] text-neutral-400">Python standard library</span>
                     </div>
 
                     {sandboxOutput && (
@@ -1327,26 +1365,25 @@ export const App: React.FC = () => {
                         </pre>
                       </div>
                     )}
-                  </div>
-
-                  {/* Deterministic Engineering Calculations & Local Tool Layer */}
-                  <div className="flex w-full flex-col gap-5 lg:w-2/5">
-                    <div className="rounded-2xl border border-white/10 bg-[#252525] p-5">
-                      <h2 className="text-sm font-semibold text-white">Deterministic Engineering Calculations</h2>
-                      <p className="mt-1 text-xs text-neutral-400">Exact formula evaluation and unit conversions with SymPy.</p>
+                  </details>}
+                  <div>
+                    <div className="rounded-2xl border border-white/10 bg-[#202020] p-5">
+                      <h2 className="text-sm font-semibold text-white">Calculations</h2>
+                      <p className="mt-1 text-xs text-neutral-400">Evaluate a formula, simplify an expression or solve for x.</p>
 
                       <div className="mt-4">
                         <label className="block text-xs text-neutral-300">Formula / Expression</label>
                         <input
                           type="text"
+                          aria-label="Formula" placeholder="e.g. (79.4 - 57.2) / 57.2 * 100"
                           value={mathExpr}
                           onChange={(e) => setMathExpr(e.target.value)}
-                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#171717] p-2.5 text-xs font-mono text-white outline-none focus:border-emerald-600"
+                          className="mt-1 w-full rounded-xl border border-white/10 bg-[#101419] p-2.5 text-xs font-mono text-white outline-none focus:border-emerald-600"
                         />
                       </div>
 
                       <div className="my-3 flex flex-wrap gap-2">
-                        {['evaluate', 'simplify', 'solve'].map((operation) => (
+                        {['evaluate', 'simplify', 'solve', 'differentiate', 'integrate'].map((operation) => (
                           <button
                             key={operation}
                             type="button"
@@ -1372,34 +1409,12 @@ export const App: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Integrated Tool Layer Reference (Slide 10) */}
-                    <div className="rounded-2xl border border-white/10 bg-[#252525] p-5">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-300">Local Tool Layer (Slide 10)</h3>
-                      <div className="mt-3 space-y-2.5 text-xs text-neutral-300">
-                        <div className="flex items-start gap-2">
-                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">rag_search</span>
-                          <span className="text-neutral-400">Qdrant / sqlite vector search with chunk provenance</span>
-                        </div>
-                        <div className="flex items-start gap-2">
-                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">code_sandbox</span>
-                          <span className="text-neutral-400">Isolated Docker container with network=none & 512MB limit</span>
-                        </div>
-                        <div className="flex items-start gap-2">
-                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">doc_gen</span>
-                          <span className="text-neutral-400">Multi-format report generator (DOCX, XLSX, PPTX, PDF)</span>
-                        </div>
-                        <div className="flex items-start gap-2">
-                          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">spreadsheet</span>
-                          <span className="text-neutral-400">High-performance AST tabular analytics and column compute</span>
-                        </div>
-                      </div>
-                    </div>
                   </div>
                 </div>
               </div>
             )}
 
-            {activeTab === 'models' && <ModelManager currentUser={currentUser} />}
+            {activeTab === 'models' && currentUser.role==='admin' && <ModelManager currentUser={currentUser} />}
             {activeTab === 'vision' && (
               <VisionStudio
                 onSendToWorkbench={(visionPrompt) => {
@@ -1415,6 +1430,7 @@ export const App: React.FC = () => {
                   setActiveTab('investigation')
                 }}
                 onRequestApproval={(asset) => {
+                  setApprovalSource({session: null, citations: []})
                   setApprovalActionType('schedule_maintenance_inspection')
                   setApprovalTarget(`${asset.asset_code} (${asset.name})`)
                   setApprovalAction(`Inspect ${asset.asset_code}: health ${asset.health_score}%, status ${asset.status}`)
@@ -1430,7 +1446,8 @@ export const App: React.FC = () => {
             {activeTab === 'investigation' && (
               <IncidentInvestigation
                 initialAsset={selectedAssetForInvestigation}
-                onSubmitApproval={(target, action, evidence) => {
+                onSubmitApproval={(target, action, evidence, session, citations) => {
+                  setApprovalSource({session, citations})
                   setApprovalActionType('publish_engineering_assessment')
                   setApprovalTarget(target)
                   setApprovalAction(action)
@@ -1477,7 +1494,7 @@ export const App: React.FC = () => {
       />
       {showArtifactForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !artifactBusy) setShowArtifactForm(false) }}>
-          <form onSubmit={(event) => void handleGenerateArtifact(event)} role="dialog" aria-modal="true" aria-labelledby="artifact-form-title" className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#202020] p-5 shadow-2xl">
+          <form onSubmit={(event) => void handleGenerateArtifact(event)} role="dialog" aria-modal="true" aria-labelledby="artifact-form-title" className="max-h-[92vh] overflow-y-auto w-full max-w-xl rounded-2xl border border-white/10 bg-[#202020] p-5 shadow-2xl">
             <div className="mb-4 flex items-start justify-between gap-4">
               <div><h2 id="artifact-form-title" className="text-lg font-semibold text-white">Create a deliverable</h2><p className="mt-1 text-xs text-neutral-400">This creates a real file in the current session for download.</p></div>
               <button type="button" onClick={() => setShowArtifactForm(false)} disabled={artifactBusy} aria-label="Close" className="rounded-lg px-2 py-1 text-neutral-400 hover:bg-white/10">×</button>
@@ -1490,8 +1507,13 @@ export const App: React.FC = () => {
             <label className="mb-3 block text-xs text-neutral-300">Title
               <input value={artifactTitle} onChange={(event) => setArtifactTitle(event.target.value)} maxLength={180} required className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#303030] p-2.5 text-sm text-white outline-none focus:border-emerald-600" />
             </label>
+            {dataset && metrics(dataset).length>0 && <label className="mb-3 flex items-center gap-2 text-xs text-amber-200">
+              <input type="checkbox" checked={includeChart} onChange={e=>setIncludeChart(e.target.checked)}/>
+              Include current {chartView.kind.toLowerCase()} chart from {dataset.filename}
+            </label>}
             <label className="mb-3 block text-xs text-neutral-300">Content
-              <textarea value={artifactContent} onChange={(event) => setArtifactContent(event.target.value)} required rows={8} placeholder={artifactFormat === 'xlsx' ? 'Asset\tPressure\nNS-P101\t145.2 PSI' : 'Enter report content. Add verified source filenames when citing evidence.'} className="mt-1.5 w-full resize-y rounded-lg border border-white/10 bg-[#303030] p-3 text-sm leading-6 text-white outline-none focus:border-emerald-600" />
+              {dataset && includeChart && artifactFormat==='xlsx' ? <p className="mt-2">Excel includes preview rows and a separate chart sheet.</p> :
+              <textarea value={artifactContent} onChange={(event) => setArtifactContent(event.target.value)} required rows={8} placeholder={artifactFormat === 'xlsx' ? 'Asset\tPressure\nNS-P101\t145.2 PSI' : 'Enter report content. Add verified source filenames when citing evidence.'} className="mt-1.5 w-full resize-y rounded-lg border border-white/10 bg-[#303030] p-3 text-sm leading-6 text-white outline-none focus:border-emerald-600" />}
             </label>
             {artifactFormat === 'xlsx' && <p className="mb-3 text-[11px] text-neutral-400">Use tabs between cells. First line is the header row; each following line becomes one workbook row.</p>}
             {artifactError && <p role="alert" className="mb-3 rounded-lg border border-red-900/70 bg-red-950/40 p-2.5 text-xs text-red-200">{artifactError}</p>}
@@ -1524,16 +1546,17 @@ export const App: React.FC = () => {
               setApprovalBusy(true)
               try {
                 await api.createApproval({
-                  session_id: currentSessionId,
+                  session_id: approvalSource.session,
                   action_type: approvalActionType,
                   target_resource: approvalTarget.trim(),
                   proposed_action: approvalAction.trim(),
                   evidence_summary: approvalEvidence.trim(),
-                  citations: citationDetails,
+                  citations: approvalSource.citations,
                   artifact_filename: approvalArtifact || null,
                 })
                 setShowApprovalModal(false)
-                setApprovalNotice('Submitted to Supervisor Approval Queue. Track status in the Approvals tab.')
+                setApprovalNotice(null)
+                setActiveTab('approvals')
               } catch (err) {
                 setApprovalNotice(err instanceof Error ? err.message : 'Failed to submit approval')
               } finally {
@@ -1542,7 +1565,7 @@ export const App: React.FC = () => {
             }}
             role="dialog"
             aria-modal="true"
-            className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#202020] p-5 shadow-2xl space-y-3"
+            className="max-h-[92vh] overflow-y-auto w-full max-w-xl rounded-2xl border border-white/10 bg-[#202020] p-5 shadow-2xl space-y-3"
           >
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -1573,6 +1596,7 @@ export const App: React.FC = () => {
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" disabled={approvalBusy} onClick={() => setShowApprovalModal(false)} className="rounded-lg border border-white/10 px-4 py-2 text-sm text-neutral-300 hover:bg-white/5">Cancel</button>
+              {approvalNotice && <p role="alert" className="text-xs text-red-300">{approvalNotice}</p>}
               <button type="submit" disabled={approvalBusy} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-black hover:bg-amber-400 disabled:opacity-50">{approvalBusy ? 'Submitting...' : 'Submit Approval Request'}</button>
             </div>
           </form>

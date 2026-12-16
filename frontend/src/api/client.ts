@@ -19,15 +19,16 @@ class ApiClient {
   private token: string | null = null
 
   constructor() {
-    this.token = localStorage.getItem('sovereign_access_token')
+    this.token = sessionStorage.getItem('sovereign_access_token')
   }
 
   setToken(token: string | null): void {
     this.token = token
     if (token) {
-      localStorage.setItem('sovereign_access_token', token)
+      sessionStorage.setItem('sovereign_access_token', token)
     } else {
-      localStorage.removeItem('sovereign_access_token')
+      sessionStorage.removeItem('sovereign_access_token')
+      sessionStorage.removeItem('sovereign_refresh_token')
     }
   }
 
@@ -94,6 +95,7 @@ class ApiClient {
     const data: TokenResponse = await res.json()
     if (data.access_token) {
       this.setToken(data.access_token)
+      sessionStorage.setItem("sovereign_refresh_token", data.refresh_token)
     }
     return data
   }
@@ -109,7 +111,15 @@ class ApiClient {
   }
 
   async logout(): Promise<void> {
+    const refresh = sessionStorage.getItem('sovereign_refresh_token')
+    const headers = this.getHeaders()
     this.setToken(null)
+    if (refresh) {
+      await fetch('/api/v1/auth/logout', {
+        method: 'POST', headers, body: JSON.stringify({ refresh_token: refresh }),
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined)
+    }
   }
 
   // --- Agent Execution ---
@@ -141,8 +151,10 @@ class ApiClient {
     onEvent: (event: string, data: any) => void,
     roleOverride?: string,
     sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     const res = await fetch('/api/v1/agent/stream', {
+      signal,
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify({
@@ -160,6 +172,8 @@ class ApiClient {
     const decoder = new TextDecoder()
     let buffer = ''
     let streamCompleted = false
+    // The event header and payload may arrive in separate network reads.
+    let currentEvent = 'message'
 
     while (!streamCompleted) {
       const { done, value } = await reader.read()
@@ -169,26 +183,23 @@ class ApiClient {
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
-      let currentEvent = 'message'
       for (const line of lines) {
         if (line.startsWith('event: ')) {
           currentEvent = line.slice(7).trim()
         } else if (line.startsWith('data: ')) {
           const rawData = line.slice(6).trim()
-          try {
-            const parsed = JSON.parse(rawData)
-            onEvent(currentEvent, parsed)
-            if (currentEvent === 'error') {
-              throw new Error(parsed?.error || 'The agent stream reported an error')
-            }
-            if (currentEvent === 'done') {
-              streamCompleted = true
-              break
-            }
-          } catch {
-            if (currentEvent === 'error') throw new Error(rawData || 'The agent stream reported an error')
-            onEvent(currentEvent, rawData)
+          let parsed
+          try { parsed = JSON.parse(rawData) } catch {
+            throw new Error('Invalid response from the agent stream')
           }
+          if (currentEvent === 'error') throw new Error(parsed?.error || parsed?.detail || 'The agent stream reported an error')
+          if (currentEvent === 'done' && !parsed?.response?.trim()) throw new Error('The agent returned no answer')
+          onEvent(currentEvent, parsed)
+          if (currentEvent === 'done') {
+            streamCompleted = true
+            break
+          }
+          currentEvent = 'message'
         }
       }
       if (streamCompleted) {
@@ -197,6 +208,14 @@ class ApiClient {
       }
     }
     if (!streamCompleted) throw new Error('The agent stream closed before returning a final result')
+  }
+
+  async cancelAgentTask(sessionId: string): Promise<void> {
+    await fetch('/api/v1/agent/cancel', {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ session_id: sessionId }),
+    }).catch(() => undefined)
   }
 
   // --- Knowledge & RAG ---
@@ -401,6 +420,12 @@ class ApiClient {
   }
 
   // --- Artifacts ---
+  async myDeliverables(): Promise<ArtifactInfo[]> {
+    const res = await fetch('/api/v1/artifacts', {headers: this.getHeaders()})
+    if (!res.ok) throw new Error('Unable to load your files.')
+    return res.json()
+  }
+
   async listArtifacts(sessionId: string): Promise<ArtifactInfo[]> {
     const res = await fetch(`/api/v1/artifacts/${encodeURIComponent(sessionId)}`, {
       headers: this.getHeaders(),
@@ -421,13 +446,25 @@ class ApiClient {
     return res.blob()
   }
 
+  async deleteArtifact(sessionId: string, filename: string): Promise<void> {
+    const encodedPath = filename.split('/').map(encodeURIComponent).join('/')
+    const res = await fetch(`/api/v1/artifacts/${encodeURIComponent(sessionId)}/${encodedPath}`, {
+      method: 'DELETE',
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Delete failed' }))
+      throw new Error(err.detail || 'Delete failed')
+    }
+  }
+
   async generateArtifact(payload: {
     format: 'docx' | 'xlsx' | 'pptx' | 'pdf'
     session_id: string
     filename: string
-    report_spec?: { title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
-    presentation_spec?: { title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
-    spreadsheet_spec?: { filename: string; sheets: Array<{ name: string; headers: string[]; rows: string[][] }> }
+    report_spec?: { chart_png?: string; title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    presentation_spec?: { chart_png?: string; title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    spreadsheet_spec?: { chart_png?: string; filename: string; sheets: Array<{ name: string; headers: string[]; rows: string[][] }> }
   }): Promise<ArtifactInfo> {
     const res = await fetch('/api/v1/artifacts/generate', {
       method: 'POST',
@@ -507,6 +544,7 @@ class ApiClient {
     id: string
     user_id: string
     title: string
+    chart_state?: { document_id?: string | null; filename?: string | null; view?: any } | null
     created_at: string
     updated_at: string
   }>> {
@@ -518,7 +556,14 @@ class ApiClient {
   }
 
   async getSessionDetail(sessionId: string): Promise<{
-    session: { id: string; user_id: string; title: string; created_at: string; updated_at: string }
+    session: {
+      id: string
+      user_id: string
+      title: string
+      chart_state?: { document_id?: string | null; filename?: string | null; view?: any } | null
+      created_at: string
+      updated_at: string
+    }
     messages: Array<{
       id: string
       role: 'user' | 'assistant'
@@ -540,6 +585,25 @@ class ApiClient {
       const err = await res.json().catch(() => ({ detail: 'Failed to load session' }))
       throw new Error(err.detail || 'Failed to load session')
     }
+    return res.json()
+  }
+
+  async listIngestionJobs(limit: number = 20): Promise<Array<{
+    id: string
+    document_id: string | null
+    filename: string
+    collection_id: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+    created_at: string
+    updated_at: string
+  }>> {
+    const res = await fetch(`/api/v1/knowledge/jobs?limit=${limit}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) return []
     return res.json()
   }
 
@@ -604,12 +668,32 @@ class ApiClient {
     return data
   }
 
+  async renameSession(id:string,title:string) {
+    const response = await fetch('/api/v1/sessions/'+encodeURIComponent(id), {
+      method:'PATCH', headers:this.getHeaders(), body:JSON.stringify({title})
+    })
+    if (!response.ok) throw new Error('Could not rename the saved conversation.')
+    return (await response.json()).title as string
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       headers: this.getHeaders(),
     })
     if (!res.ok) throw new Error('Failed to delete session')
+  }
+
+  async updateSessionChartState(
+    sessionId: string,
+    payload: { document_id: string | null; filename: string | null; view: any | null },
+  ): Promise<void> {
+    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/chart-state`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) throw new Error('Failed to save chart state')
   }
 
   // --- Human Approvals ---
@@ -692,7 +776,10 @@ class ApiClient {
     })
     const data = await res.json().catch(() => ({ detail: '2FA verification failed' }))
     if (!res.ok) throw new Error(data.detail || '2FA verification failed')
-    if (data.access_token) this.setToken(data.access_token)
+    if (data.access_token) {
+      this.setToken(data.access_token)
+      sessionStorage.setItem("sovereign_refresh_token", data.refresh_token)
+    }
     return data
   }
 
@@ -708,6 +795,16 @@ class ApiClient {
     const headers: Record<string, string> = {}
     if (this.token) headers['Authorization'] = `Bearer ${this.token}`
     const res = await fetch('/api/v1/analytics/profile', { method: 'POST', headers, body: formData })
+    const data = await res.json().catch(() => ({ detail: 'Dataset profiling failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Dataset profiling failed')
+    return data
+  }
+
+  async profileKnowledgeDocument(docId: string): Promise<any> {
+    const res = await fetch(`/api/v1/analytics/profile-document/${encodeURIComponent(docId)}`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+    })
     const data = await res.json().catch(() => ({ detail: 'Dataset profiling failed' }))
     if (!res.ok) throw new Error(data.detail || 'Dataset profiling failed')
     return data

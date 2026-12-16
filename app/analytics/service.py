@@ -20,10 +20,12 @@ def profile_dataframe(df: pd.DataFrame, filename: str) -> dict[str, Any]:
             "missing_pct": round(float(s.isna().mean() * 100), 2) if len(s) else 0.0,
             "unique_count": int(s.nunique(dropna=True)),
         }
-        num = pd.to_numeric(s, errors="coerce")
+        num = pd.to_numeric(s, errors="coerce").replace([np.inf, -np.inf], np.nan)
+        if pd.api.types.is_datetime64_any_dtype(s) or pd.api.types.is_bool_dtype(s):
+            num = pd.Series(np.nan, index=s.index)
         if num.notna().sum() >= 2 and num.notna().mean() >= 0.5:
             vals = num.dropna().to_numpy(dtype=float)
-            numeric[str(col)] = vals
+            numeric[str(col)] = num.to_numpy(dtype=float, na_value=np.nan)
             q1, q3 = float(np.percentile(vals, 25)), float(np.percentile(vals, 75))
             iqr = q3 - q1
             std = float(np.std(vals))
@@ -38,7 +40,7 @@ def profile_dataframe(df: pd.DataFrame, filename: str) -> dict[str, Any]:
                 "zscore_anomalies_gt3": int((np.abs((vals - np.mean(vals)) / std) > 3).sum()) if std > 0 else 0,
             })
             if len(vals) >= 3:
-                slope, intercept = np.polyfit(np.arange(len(vals)), vals, 1)
+                slope, intercept = np.polyfit(np.flatnonzero(num.notna()), vals, 1)
                 entry["trend_slope_per_row"] = float(slope)
                 entry["trend_direction"] = "rising" if slope > 0.001 * max(1.0, abs(float(np.mean(vals)))) else (
                     "falling" if slope < -0.001 * max(1.0, abs(float(np.mean(vals)))) else "flat")
@@ -53,14 +55,19 @@ def profile_dataframe(df: pd.DataFrame, filename: str) -> dict[str, Any]:
     for i in range(len(names)):
         for j in range(i + 1, len(names)):
             a, b = numeric[names[i]], numeric[names[j]]
-            n = min(len(a), len(b))
-            if n >= 3:
-                c = float(np.corrcoef(a[:n], b[:n])[0, 1])
+            valid = np.isfinite(a) & np.isfinite(b)
+            if valid.sum() >= 3 and np.ptp(a[valid]) and np.ptp(b[valid]):
+                c = float(np.corrcoef(a[valid], b[valid])[0, 1])
                 if np.isfinite(c):
                     correlations.append({"a": names[i], "b": names[j], "pearson_r": round(c, 4)})
     correlations.sort(key=lambda c: abs(c["pearson_r"]), reverse=True)
 
     return {
+        "preview": {
+            "headers": [str(col) for col in df.columns[:48]],
+            "rows": [[str(v)[:120] if pd.notna(v) else "" for v in row]
+                     for row in df.iloc[:1000, :48].itertuples(index=False, name=None)],
+        },
         "filename": filename,
         "rows": int(len(df)), "columns_count": int(len(df.columns)),
         "columns": columns,

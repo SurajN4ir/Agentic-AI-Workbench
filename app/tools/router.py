@@ -5,6 +5,7 @@ FastAPI router for tool discovery and execution.
 All endpoints require authentication and enforce Role-Based Access Control.
 """
 
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.identity.dependencies import get_current_user
 from app.identity.models import User
+from app.sessions.service import ensure_session
 from app.tools.interface import ToolResult
 from app.tools.math_eval import MathEvalInput, MathEvalResult, evaluate_math
 from app.tools.registry import ToolRegistry, get_tool_registry
@@ -24,12 +26,12 @@ router = APIRouter(prefix="/tools", tags=["Tools & Execution"])
 class ToolExecuteRequest(BaseModel):
     name: str = Field(..., description="Tool name, e.g. 'math_eval' or 'code_sandbox'")
     input: dict[str, Any] = Field(..., description="Tool input parameters")
-    session_id: str = Field(default="default_session", description="Unique session ID for workspace scoping")
+    session_id: str = Field(default_factory=lambda: str(uuid.uuid4()), description="Unique session ID for workspace scoping")
 
 
 class CodeSandboxRequest(BaseModel):
     code: str = Field(..., description="Python script to execute in container sandbox")
-    session_id: str = Field(default="default_session", description="Session ID for workspace")
+    session_id: str = Field(default_factory=lambda: str(uuid.uuid4()), description="Session ID for workspace")
     timeout_s: int = Field(default=15, ge=1, le=60, description="Execution timeout limit in seconds")
 
 
@@ -62,6 +64,11 @@ async def execute_tool_endpoint(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: Tool '{payload.name}' requires role in {sorted(tool.required_roles)}. Your role is '{current_user.role}'.",
         )
+
+    try:
+        await ensure_session(db, payload.session_id, current_user.id)
+    except PermissionError as exc:
+        raise HTTPException(403, "Session access denied") from exc
 
     return await registry.execute_tool(
         name=payload.name,
@@ -98,6 +105,11 @@ async def execute_sandbox_endpoint(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Permission denied: 'code_sandbox' requires developer, analyst, or admin privileges. Your role is '{current_user.role}'.",
         )
+
+    try:
+        await ensure_session(db, payload.session_id, current_user.id)
+    except PermissionError as exc:
+        raise HTTPException(403, "Session access denied") from exc
 
     return await registry.execute_tool(
         name="code_sandbox",

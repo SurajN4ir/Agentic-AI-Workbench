@@ -8,7 +8,7 @@ export const GovernanceConsole: React.FC<{ currentUser: User }> = ({ currentUser
   const [users, setUsers] = useState<User[]>([])
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [form, setForm] = useState({ username: '', name: '', password: '', role: 'engineer', email: '' })
+  const [form, setForm] = useState({ username: '', name: '', password: '', role: 'analyst', email: '' })
   const [busy, setBusy] = useState(false)
   const [totpEnabled, setTotpEnabled] = useState(currentUser.totp_enabled)
   const [setupData, setSetupData] = useState<{ provisioning_uri: string; qr_code_base64: string } | null>(null)
@@ -59,8 +59,8 @@ export const GovernanceConsole: React.FC<{ currentUser: User }> = ({ currentUser
     e.preventDefault(); setBusy(true); setError(null); setNotice(null)
     try {
       await api.createUser({ ...form, email: form.email || undefined })
-      setNotice(`Created user '${form.username}'. Share the password securely; user must change it per local policy.`)
-      setForm({ username: '', name: '', password: '', role: 'engineer', email: '' })
+      setNotice(`Created user '${form.username}'. Use Switch to sign in with this profile.`)
+      setForm({ username: '', name: '', password: '', role: 'analyst', email: '' })
       setUsers(await api.listUsers())
     } catch (err) { setError(err instanceof Error ? err.message : 'Create failed') } finally { setBusy(false) }
   }
@@ -97,10 +97,11 @@ export const GovernanceConsole: React.FC<{ currentUser: User }> = ({ currentUser
           <>
             <section className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-3">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2"><UserPlus className="h-4 w-4 text-cyan-400" /> Create user (admin)</h3>
+              <p className="text-xs text-neutral-400">Choose analyst for file and chat practice. Admin also manages users and can inspect other users’ documents.</p>
               <form onSubmit={(e) => void createUser(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {[['username', 'Username'], ['name', 'Full name'], ['email', 'Email (optional)'], ['password', 'Password (≥12 chars)']].map(([k, label]) => (
                   <label key={k} className="block text-[11px] text-neutral-400">{label}
-                    <input type={k === 'password' ? 'password' : 'text'} required={k !== 'email'} value={(form as any)[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} className="mt-1 w-full rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white" />
+                    <input type={k === 'password' ? 'password' : 'text'} required={k !== 'email'} minLength={k === 'password' ? 12 : k === 'username' ? 3 : 1} value={(form as any)[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} className="mt-1 w-full rounded-lg border border-white/10 bg-black/40 px-3 py-1.5 text-xs text-white" />
                   </label>
                 ))}
                 <label className="block text-[11px] text-neutral-400">Role

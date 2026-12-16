@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,16 @@ from app.tools.registry import ToolRegistry, get_tool_registry
 logger = logging.getLogger("sovereign.agent.graph")
 
 
+def _retrieval_only(state: WorkbenchState) -> bool:
+    if state.get("investigation_only"):
+        return True
+    route = state.get("route_decision") or {}
+    return set(route.get("target_tools") or []) == {"rag_search"} and bool(
+        re.search(r"\b(?:according to|cite|from|in|lookup|summarize)\b.*\.(?:pdf|txt|docx|md)\b",
+                  str(state.get("prompt", "")), re.I)
+    )
+
+
 class AgentGraphBuilder:
     """Builds and compiles the bounded ReAct StateGraph with injected dependencies."""
 
@@ -47,12 +58,154 @@ class AgentGraphBuilder:
         task_router: TaskRouter | None = None,
         db: AsyncSession | None = None,
         checkpointer: Any | None = None,
+        stream_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.provider = provider or get_default_provider()
         self.tool_registry = tool_registry or get_tool_registry()
         self.task_router = task_router or TaskRouter()
         self.db = db
         self.checkpointer = checkpointer
+        self.stream_callback = stream_callback
+
+    async def _invoke_chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        allow_stream: bool = True,
+    ) -> Any:
+        """Calls stream_chat when streaming is enabled and supported, else falls back to chat."""
+        from app.models.schemas import ChatMessage, ChatResponse
+
+        if not allow_stream or self.stream_callback is None:
+            return await self.provider.chat(model=model, messages=messages, tools=tools)
+
+        stream_fn = getattr(self.provider, "stream_chat", None)
+        if not callable(stream_fn):
+            return await self.provider.chat(model=model, messages=messages, tools=tools)
+
+        try:
+            stream_iter = stream_fn(model=model, messages=messages, tools=tools)
+            if not hasattr(stream_iter, "__aiter__"):
+                return await self.provider.chat(model=model, messages=messages, tools=tools)
+        except Exception:
+            return await self.provider.chat(model=model, messages=messages, tools=tools)
+
+        raw_parts: list[str] = []
+        thinking_parts: list[str] = []
+        raw_tool_calls: list[dict[str, Any]] = []
+        resolved_model = model
+        total_duration_ms: float | None = None
+        prompt_eval_count: int | None = None
+        eval_count: int | None = None
+
+        emitted_len = 0
+        suppress_tokens = False
+        in_think_tag = False
+        think_tag_done = False
+        saw_done = False
+
+        async for chunk in stream_iter:
+            if not isinstance(chunk, dict):
+                continue
+            resolved_model = chunk.get("model") or resolved_model
+            msg = chunk.get("message") or {}
+            if isinstance(msg, dict):
+                if msg.get("thinking"):
+                    thinking_parts.append(str(msg["thinking"]))
+                delta = str(msg.get("content") or "")
+                if delta:
+                    raw_parts.append(delta)
+                chunk_tools = msg.get("tool_calls")
+                if isinstance(chunk_tools, list) and chunk_tools:
+                    raw_tool_calls.extend(chunk_tools)
+                    if emitted_len > 0 and not suppress_tokens:
+                        await self.stream_callback({"event": "token_reset", "data": {}})
+                        emitted_len = 0
+                    suppress_tokens = True
+
+            if chunk.get("done"):
+                saw_done = True
+                duration_ns = chunk.get("total_duration")
+                if duration_ns:
+                    total_duration_ms = float(duration_ns) / 1_000_000.0
+                prompt_eval_count = chunk.get("prompt_eval_count")
+                eval_count = chunk.get("eval_count")
+
+            if suppress_tokens:
+                continue
+
+            full_raw = "".join(raw_parts)
+            stripped = full_raw.lstrip()
+
+            # Hold back potential JSON tool-call payloads when tools are bound.
+            if tools and emitted_len == 0 and (
+                stripped.startswith("{")
+                or stripped.startswith("[")
+                or stripped.startswith("```json")
+                or (len(stripped) < 8 and ("{".startswith(stripped) or "```json".startswith(stripped)))
+            ):
+                continue
+
+            # Filter <think>...</think> blocks from live answer tokens.
+            if not think_tag_done:
+                if not in_think_tag and (stripped.startswith("<think>") or (len(stripped) < 7 and "<think>".startswith(stripped))):
+                    if stripped.startswith("<think>"):
+                        in_think_tag = True
+                    continue
+                if in_think_tag:
+                    end_idx = full_raw.find("</think>")
+                    if end_idx == -1:
+                        continue
+                    in_think_tag = False
+                    think_tag_done = True
+                    after_think = full_raw[end_idx + len("</think>") :]
+                    # Re-base emitted offset at end of </think>
+                    emitted_len = end_idx + len("</think>")
+                    if after_think:
+                        await self.stream_callback({"event": "token", "data": {"delta": after_think}})
+                        emitted_len = len(full_raw)
+                    continue
+
+            if len(full_raw) > emitted_len:
+                new_delta = full_raw[emitted_len:]
+                emitted_len = len(full_raw)
+                if new_delta:
+                    await self.stream_callback({"event": "token", "data": {"delta": new_delta}})
+
+        full_text = "".join(raw_parts)
+        thinking_content: str | None = "".join(thinking_parts).strip() or None
+        think_match = re.search(r"<think>(.*?)</think>", full_text, re.DOTALL)
+        if think_match:
+            extracted_think = think_match.group(1).strip()
+            thinking_content = f"{thinking_content}\n{extracted_think}".strip() if thinking_content else extracted_think
+            full_text = re.sub(r"<think>.*?</think>", "", full_text, flags=re.DOTALL).strip()
+
+        normalized_tools: list[dict[str, Any]] | None = None
+        if raw_tool_calls:
+            normalized_tools = []
+            for tc in raw_tool_calls:
+                tc_dict = dict(tc)
+                if not tc_dict.get("id"):
+                    tc_dict["id"] = f"call_{uuid.uuid4().hex[:8]}"
+                normalized_tools.append(tc_dict)
+
+        if not full_text and not normalized_tools and not thinking_content and not saw_done:
+            return await self.provider.chat(model=model, messages=messages, tools=tools)
+
+        return ChatResponse(
+            message=ChatMessage(
+                role="assistant",
+                content=full_text,
+                tool_calls=normalized_tools,
+            ),
+            thinking_content=thinking_content,
+            model=resolved_model,
+            total_duration_ms=total_duration_ms,
+            prompt_eval_count=prompt_eval_count,
+            eval_count=eval_count,
+        )
 
     async def route_node(self, state: WorkbenchState) -> dict[str, Any]:
         """
@@ -108,16 +261,34 @@ class AgentGraphBuilder:
         plan_context = ""
         if route_decision.execution_plan:
             steps_txt = "\n".join(f"{idx}. {step}" for idx, step in enumerate(route_decision.execution_plan, start=1))
+            needs_citations = bool(
+                file_metadata
+                or set(route_decision.target_tools) & {"rag_search", "ocr_extract"}
+                or "knowledge_retrieval" in route_decision.intents
+            )
+            guidance = (
+                "Execute the necessary tools in order, pass intermediate outputs between steps, "
+                "cite every factual sentence using [Source: filename.ext], and answer every part of the user's request."
+                if needs_citations
+                else "Answer the user's question directly and concisely. Do not invent [Source: ...] document citations unless you retrieved an actual document via `rag_search`."
+            )
             plan_context = (
                 "\n\n[ADAPTIVE EXECUTION PLAN]\n"
                 f"Detected Intents: {', '.join(route_decision.intents)}\n"
                 f"Target Tools: {', '.join(route_decision.target_tools)}\n"
                 f"Ordered Steps:\n{steps_txt}\n"
-                "Execute the necessary tools in order, pass intermediate outputs between steps, "
-                "cite every factual sentence using [Source: filename.ext], and answer every part of the user's request."
+                f"{guidance}"
             )
 
         full_system_prompt = sys_prompt + workspace_context + plan_context
+        if state.get("investigation_only"):
+            full_system_prompt += (
+                "\nThis is a read-only investigation. Use rag_search for the asset and "
+                "cite the exact documented limits. The workbench separately calculates matched "
+                "temperature differences. Do not guess a cause or invent a calculation. "
+                "Return the analysis as plain text with exact "
+                "source citations. Separate observations from hypotheses. The user exports files separately."
+            )
 
         # Read base64 image data if multimodal vision is required
         image_b64_list: list[str] = []
@@ -125,21 +296,21 @@ class AgentGraphBuilder:
             import base64
             from pathlib import Path
 
-            from app.config import get_settings
-            ws_dir = Path(get_settings().workspace_dir)
+            from app.tools.interface import validate_workspace_path
 
             for meta in file_metadata:
                 if meta.is_image:
                     target_img_path: Path | None = None
-                    if meta.filepath and Path(meta.filepath).exists():
-                        target_img_path = Path(meta.filepath)
-                    else:
-                        candidate1 = ws_dir / session_id / meta.filename
-                        candidate2 = ws_dir / session_id / "uploads" / meta.filename
-                        if candidate1.exists():
-                            target_img_path = candidate1
-                        elif candidate2.exists():
-                            target_img_path = candidate2
+                    for candidate in (meta.filepath, meta.filename, f"uploads/{meta.filename}"):
+                        if not candidate:
+                            continue
+                        try:
+                            path = validate_workspace_path(candidate, session_id, create_parents=False)
+                        except (ValueError, OSError):
+                            continue
+                        if path.is_file():
+                            target_img_path = path
+                            break
 
                     if target_img_path and target_img_path.is_file():
                         try:
@@ -202,51 +373,96 @@ class AgentGraphBuilder:
         else:
             tool_schemas = self.tool_registry.get_tool_schemas_for_role(user_role)
             available_tool_names = {t["name"] for t in self.tool_registry.list_tools_for_role(user_role)}
+            if _retrieval_only(state):
+                available_tool_names &= {"rag_search"}
+                tool_schemas = [s for s in tool_schemas if s.get("function", {}).get("name") in available_tool_names]
+            elif (
+                self.db is not None
+                and "rag_search" in available_tool_names
+                and "rag_search" not in (route_decision.get("target_tools") or [])
+                and not state.get("file_metadata")
+            ):
+                from sqlalchemy import select as _select
 
+                from app.knowledge.models import KnowledgeDocument
+
+                doc_stmt = _select(KnowledgeDocument.id).limit(1)
+                if user_role != "admin" and state.get("user_id"):
+                    try:
+                        doc_stmt = doc_stmt.where(KnowledgeDocument.user_id == uuid.UUID(str(state["user_id"])))
+                    except ValueError:
+                        pass
+                has_any_doc = (await self.db.execute(doc_stmt)).scalar_one_or_none() is not None
+                if not has_any_doc:
+                    available_tool_names.discard("rag_search")
+                    tool_schemas = [
+                        s for s in tool_schemas if s.get("function", {}).get("name") != "rag_search"
+                    ]
+            prompt_lower = str(state.get("prompt", "")).casefold()
+            target_set = set(route_decision.get("target_tools") or [])
+            if "[displayed chart context:" in prompt_lower or "already-computed telemetry summary" in prompt_lower:
+                for redundant_tool in ("spreadsheet", "code_sandbox", "schematic_gen"):
+                    if redundant_tool not in target_set:
+                        available_tool_names.discard(redundant_tool)
+            if "schematic_gen" not in target_set and not any(
+                kw in prompt_lower
+                for kw in ("draw", "flowchart", "schematic", "diagram", "architecture", "p&id")
+            ):
+                available_tool_names.discard("schematic_gen")
+            tool_schemas = [
+                s for s in tool_schemas if s.get("function", {}).get("name") in available_tool_names
+            ]
+
+        text_only_fallback = False
         try:
-            chat_resp = await self.provider.chat(
+            chat_resp = await self._invoke_chat(
                 model=model_tag,
                 messages=messages,
                 tools=tool_schemas if tool_schemas else None,
+                allow_stream=True,
             )
         except Exception as exc:
             logger.exception("Inference error with model '%s': %s", model_tag, exc)
+            if self.stream_callback is not None:
+                await self.stream_callback({"event": "token_reset", "data": {}})
             fallback_model = route_decision.get("fallback_model")
             if fallback_model and fallback_model != model_tag:
-                logger.warning("Attempting execution with fallback model '%s'", fallback_model)
+                logger.warning("Trying configured fallback model '%s'", fallback_model)
                 try:
-                    # Strip images if falling back to text-only model
-                    fallback_messages = []
-                    for m in messages:
-                        if m.get("role") == "user" and "images" in m:
-                            clean_m = dict(m)
-                            clean_m.pop("images", None)
-                            fallback_messages.append(clean_m)
-                        else:
-                            fallback_messages.append(m)
-                    chat_resp = await self.provider.chat(
+                    text_only_fallback = any(m.get("images") for m in messages)
+                    fallback_messages = messages
+                    if text_only_fallback:
+                        fallback_messages = [
+                            {"role": "system", "content": "Image unavailable. Answer only from supplied text. "
+                             "Do not infer image contents or claim a visual inspection. Ask for OCR text if needed."},
+                            *[{k: v for k, v in m.items() if k != "images"} for m in messages],
+                        ]
+                    chat_resp = await self._invoke_chat(
                         model=fallback_model,
                         messages=fallback_messages,
-                        tools=tool_schemas if tool_schemas else None,
+                        tools=None if text_only_fallback else tool_schemas or None,
+                        allow_stream=not text_only_fallback,
                     )
                     model_tag = fallback_model
-                except Exception as fallback_exc:
-                    logger.exception("Fallback model '%s' also failed: %s", fallback_model, fallback_exc)
-                    return {
-                        "status": "error",
-                        "error": f"Model inference failure (primary and fallback failed): {fallback_exc}",
-                        "final_response": f"I encountered an internal error communicating with the local models: {fallback_exc}",
-                    }
+                except Exception:
+                    logger.exception("Fallback inference failed")
+                    return {"status": "error", "error": "Local inference failed",
+                            "final_response": "Both local models failed. Check Ollama and available memory, then retry."}
             else:
-                return {
-                    "status": "error",
-                    "error": f"Model inference failure: {exc}",
-                    "final_response": f"I encountered an internal error communicating with the local model: {exc}",
-                }
+                return {"status": "error", "error": "Local inference failed",
+                        "final_response": "Local inference failed. Check the selected model and Ollama, then retry."}
 
         msg = chat_resp.message
         content = msg.content or ""
         tool_calls = msg.tool_calls or []
+
+        if text_only_fallback:
+            if tool_calls or not content.strip():
+                return {"status": "error", "final_response": "Vision unavailable. Retry with a vision model."}
+            return {
+                "model_tag": model_tag, "status": "synthesizing", "tool_calls": [], "text_only_fallback": True,
+                "final_response": "Image not analyzed. Text-only fallback, verify independently.\n\n" + content,
+            }
 
         thinking_trace = list(state.get("thinking_trace", []))
         if chat_resp.thinking_content:
@@ -259,10 +475,8 @@ class AgentGraphBuilder:
                 tool_calls = extracted_calls
                 # Clean content if it was purely a tool call payload
                 content = ""
-
-        # If model generated no tool calls and returned empty content but produced reasoning in thinking_content
-        if not tool_calls and (not content or not content.strip()) and chat_resp.thinking_content:
-            content = chat_resp.thinking_content.strip()
+                if self.stream_callback is not None:
+                    await self.stream_callback({"event": "token_reset", "data": {}})
 
         # Update messages history
         assistant_msg: dict[str, Any] = {"role": "assistant", "content": content}
@@ -271,6 +485,7 @@ class AgentGraphBuilder:
         updated_messages = list(messages) + [assistant_msg]
 
         update: dict[str, Any] = {
+            "model_tag": model_tag,
             "messages": updated_messages,
             "tool_calls": tool_calls,
             "thinking_trace": thinking_trace,
@@ -382,6 +597,8 @@ class AgentGraphBuilder:
         # 2. Get executed tools and available tools for this user's RBAC role
         executed_tools = {tr.get("tool_name") for tr in tool_results}
         available_tool_names = {t["name"] for t in self.tool_registry.list_tools_for_role(user_role)}
+        if _retrieval_only(state):
+            available_tool_names &= {"rag_search"}
 
         # 3. Check target_tools from route decision (e.g. ocr_extract, spreadsheet)
         route_decision = state.get("route_decision") or {}
@@ -416,7 +633,7 @@ class AgentGraphBuilder:
         # 4. Code execution requirement (code_sandbox)
         if "code_sandbox" in available_tool_names and "code_sandbox" not in executed_tools:
             code_exec_triggers = [
-                "regression", "calibration", "sensor calibration",
+                "regression", "fit a calibration curve",
                 "run python", "run code", "execute the code", "execute code",
                 "compute using python", "fit a line", "least squares",
                 "linear regression", "data-02",
@@ -491,6 +708,8 @@ class AgentGraphBuilder:
         Conditional Edge: Determines whether to execute tools, retry missing tool calls,
         or transition to final synthesis. Enforces max_iterations and retry bounds.
         """
+        if state.get("status") == "error" or state.get("text_only_fallback"):
+            return "synthesize_node"
         has_tool_calls = bool(state.get("tool_calls"))
         iterations = state.get("iteration_count", 0)
         max_limit = min(state.get("max_iterations", 8), 15)
@@ -584,6 +803,8 @@ class AgentGraphBuilder:
             func_data = call.get("function", {})
             tool_name = func_data.get("name", "")
             raw_args = func_data.get("arguments", {})
+            if _retrieval_only(state) and tool_name not in {"rag_search"}:
+                raise PermissionError("Investigation mode allows only evidence retrieval.")
 
             if isinstance(raw_args, str):
                 try:
@@ -761,6 +982,8 @@ class AgentGraphBuilder:
         Node 4: Synthesizes final response, handles iteration cutoff notices, and closes task.
         """
         final_resp = state.get("final_response")
+        if state.get("status") == "error":
+            return {"status": "error", "final_response": final_resp or "Local model failed. Retry the task."}
         iteration_count = state.get("iteration_count", 0)
         max_iterations = min(state.get("max_iterations", 8), 15)
         tool_results = state.get("tool_results", [])
@@ -825,7 +1048,7 @@ class AgentGraphBuilder:
                     summary_lines.append(f"- **{t_name}**: {tr.get('output') or tr.get('data') or 'Completed'}")
                 final_resp = "\n".join(summary_lines)
             else:
-                final_resp = "Task processed successfully."
+                return {"status": "error", "final_response": "The local model returned no answer. Retry the task."}
 
         # Bounded 1-shot evidence grounding self-correction when tools returned evidence
         has_evidence_tools = any(
@@ -849,12 +1072,16 @@ class AgentGraphBuilder:
                     "and end EVERY factual sentence with `[Source: exact_filename]`."
                 )
                 try:
-                    retry_resp = await self.provider.chat(
+                    if self.stream_callback is not None:
+                        await self.stream_callback({"event": "token_reset", "data": {}})
+                    retry_resp = await self._invoke_chat(
                         model=model_tag,
                         messages=messages + [
                             {"role": "assistant", "content": final_resp},
                             {"role": "user", "content": correction_prompt},
                         ],
+                        tools=None,
+                        allow_stream=True,
                     )
                     if retry_resp.message.content and retry_resp.message.content.strip():
                         final_resp = retry_resp.message.content.strip()

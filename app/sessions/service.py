@@ -7,11 +7,13 @@ and saving/replaying chat turns, citations, tool traces, and artifacts.
 
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.sessions.models import WorkbenchMessage, WorkbenchSession
 
 
@@ -31,6 +33,14 @@ async def ensure_session(
         existing.updated_at = datetime.now(UTC)
         return existing
 
+    from app.tools.interface import SESSION_ID_PATTERN
+
+    if len(session_id) > 128 or not SESSION_ID_PATTERN.fullmatch(session_id) or session_id.lower() in {"uploads", "models", "qdrant", "artifacts"}:
+        raise PermissionError("Invalid workspace identifier")
+    # Never claim a directory without an ownership record.
+    directory = Path(get_settings().workspace_dir) / session_id
+    if directory.exists() or directory.is_symlink():
+        raise PermissionError("Workspace already exists without an ownership record")
     clean_title = (title or "New chat").strip()[:200] or "New chat"
     sess = WorkbenchSession(
         id=session_id,
@@ -109,6 +119,7 @@ async def list_sessions(
     stmt = select(WorkbenchSession)
     if not is_admin:
         stmt = stmt.where(WorkbenchSession.user_id == user_id)
+    stmt = stmt.where((WorkbenchSession.title != "Retained files") | WorkbenchSession.messages.any())
     stmt = stmt.order_by(desc(WorkbenchSession.updated_at)).limit(limit)
     return list((await db.execute(stmt)).scalars().all())
 
@@ -149,6 +160,13 @@ async def delete_session(
         return False
     if not is_admin and sess.user_id != user_id:
         raise PermissionError(f"Access denied: session '{session_id}' belongs to another user.")
-    await db.delete(sess)
+    if (Path(get_settings().workspace_dir) / session_id).exists():
+        # Keep the owner binding for retained files, even after history is cleared.
+        from sqlalchemy import delete
+
+        await db.execute(delete(WorkbenchMessage).where(WorkbenchMessage.session_id == session_id))
+        sess.title = "Retained files"
+    else:
+        await db.delete(sess)
     await db.commit()
     return True

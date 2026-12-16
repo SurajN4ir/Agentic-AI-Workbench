@@ -8,6 +8,7 @@ are not set — there are no insecure defaults for critical secrets.
 
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -76,6 +77,7 @@ class Settings(BaseSettings):
     workspace_dir: str = "workspace"
 
     # ─── Sandbox isolation ───────────────────────────────────────
+    sandbox_enabled: bool | None = None
     sandbox_image: str = "python:3.11-slim"
     sandbox_mem_limit: str = "512m"
     sandbox_timeout_seconds: int = 15
@@ -93,11 +95,15 @@ class Settings(BaseSettings):
 
     # ─── Derived properties ──────────────────────────────────────
     @property
+    def allow_sandbox(self) -> bool:
+        return self.sandbox_enabled if self.sandbox_enabled is not None else self.app_env != "production"
+
+    @property
     def database_url(self) -> str:
         if self.database_backend == "sqlite":
             return f"sqlite+aiosqlite:///{self.sqlite_db_path}"
         return (
-            f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
+            f"postgresql+psycopg://{quote(self.postgres_user, safe='')}:{quote(self.postgres_password, safe='')}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 
@@ -107,7 +113,7 @@ class Settings(BaseSettings):
         if self.database_backend == "sqlite":
             return f"sqlite:///{self.sqlite_db_path}"
         return (
-            f"postgresql://{self.postgres_user}:{self.postgres_password}"
+            f"postgresql+psycopg://{quote(self.postgres_user, safe='')}:{quote(self.postgres_password, safe='')}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
 

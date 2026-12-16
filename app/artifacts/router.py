@@ -34,9 +34,7 @@ async def _verify_session_ownership(
     allow_claim: bool = False,
 ) -> None:
     """Enforces fail-closed multi-tenant workspace containment on session artifacts."""
-    if current_user.role == "admin":
-        if allow_claim:
-            await ensure_session(db, session_id=session_id, user_id=current_user.id, is_admin=True)
+    if current_user.role == "admin" and not allow_claim:
         return
 
     sess_stmt = select(WorkbenchSession.user_id).where(WorkbenchSession.id == session_id).limit(1)
@@ -47,7 +45,10 @@ async def _verify_session_ownership(
 
     if owner_id is None:
         if allow_claim:
-            await ensure_session(db, session_id=session_id, user_id=current_user.id, is_admin=False)
+            try:
+                await ensure_session(db, session_id=session_id, user_id=current_user.id)
+            except PermissionError as exc:
+                raise HTTPException(403, "Invalid session") from exc
             return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -59,6 +60,30 @@ async def _verify_session_ownership(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Access denied: Session '{session_id}' belongs to another user.",
         )
+
+
+@router.get("", response_model=list[ArtifactInfo])
+async def list_my_files(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[ArtifactInfo]:
+    from fastapi.concurrency import run_in_threadpool
+
+    statement = select(WorkbenchSession.id).where(
+        WorkbenchSession.user_id == current_user.id
+    ).order_by(WorkbenchSession.updated_at.desc())
+    ids = list((await db.scalars(statement)).all())
+
+    def collect() -> list[ArtifactInfo]:
+        result: list[ArtifactInfo] = []
+        for session_id in ids:
+            try:
+                result.extend(ArtifactService.list_artifacts(session_id))
+            except (ValueError, OSError):
+                continue
+        return result
+
+    return await run_in_threadpool(collect)
 
 
 @router.get(
@@ -113,6 +138,38 @@ async def download_artifact(
         media_type=mime_type,
         filename=safe_path.name,
         headers={"Content-Disposition": f'attachment; filename="{safe_path.name}"'},
+    )
+
+
+@router.delete(
+    "/{session_id}/{filename:path}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a generated deliverable file",
+)
+async def delete_artifact(
+    session_id: str,
+    filename: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Deletes an owned deliverable after enforcing session ownership and traversal checks."""
+    await _verify_session_ownership(session_id, current_user, db)
+    try:
+        ArtifactService.delete_artifact_file(session_id, filename)
+    except FileNotFoundError as fnf:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(fnf)) from fnf
+    except (ValueError, PermissionError) as sec_err:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Access denied: {sec_err}") from sec_err
+
+    await emit_event(
+        db=db,
+        event_type="artifact_deleted",
+        user_id=str(current_user.id),
+        resource_type="artifact",
+        resource_id=session_id,
+        outcome="success",
+        summary=f"Deleted deliverable {filename} from session {session_id}",
+        detail={"filename": filename},
     )
 
 

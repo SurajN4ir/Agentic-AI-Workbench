@@ -90,6 +90,8 @@ eval_report.md
 # --- Temporary evaluation & browser-run artifacts ---
 .vite/
 eval/.completion-*/
+eval/.completion-*.json
+eval/.tmp-*/
 eval/.priority12-*/
 eval/.docgen-tests/
 eval/.final-publication-full-*/

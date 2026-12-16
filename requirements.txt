@@ -1,6 +1,9 @@
 # Sovereign Workbench — Backend Dependencies
 # Pinned project dependencies; LangGraph pins added from the verified local 2026-10-26 runtime.
 alembic==1.14.0
+aiosqlite==0.20.0
+pandas==3.1.0
+psutil==7.2.2
 annotated-types==0.8.0
 anyio==4.15.1
 bcrypt==4.2.1

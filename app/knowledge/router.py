@@ -773,7 +773,7 @@ async def list_document_chunks(
             char_count=len(c.content),
             content_preview=c.content[:200] + ("..." if len(c.content) > 200 else ""),
             metadata=c.metadata_json or {},
-            embedding_dim=len(c.embedding) if c.embedding else 0,
+            embedding_dim=len(c.embedding) if c.embedding is not None else 0,
             created_at=c.created_at,
         )
         for c in chunks
@@ -814,7 +814,7 @@ async def get_chunk_detail(
         page_number=chunk.page_number,
         content=chunk.content,
         metadata=chunk.metadata_json or {},
-        embedding_dim=len(chunk.embedding) if chunk.embedding else 0,
+        embedding_dim=len(chunk.embedding) if chunk.embedding is not None else 0,
         created_at=chunk.created_at,
     )
 

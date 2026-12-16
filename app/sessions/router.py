@@ -4,17 +4,19 @@ app/sessions/router.py
 Authenticated REST endpoints for listing, resuming, and deleting persistent sessions.
 """
 
+import uuid
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.identity.dependencies import get_current_user
 from app.identity.models import User
-from app.sessions.service import delete_session, get_session_with_messages, list_sessions
+from app.sessions.models import WorkbenchSession
+from app.sessions.service import delete_session, ensure_session, get_session_with_messages, list_sessions
 
 router = APIRouter(prefix="/sessions", tags=["Persistent Sessions"])
 
@@ -23,6 +25,7 @@ class SessionSummaryOut(BaseModel):
     id: str
     user_id: str
     title: str
+    chart_state: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -55,7 +58,7 @@ async def list_user_sessions(
     rows = await list_sessions(
         db=db,
         user_id=current_user.id,
-        is_admin=(current_user.role == "admin"),
+        is_admin=False,
         limit=limit,
     )
     return [
@@ -63,6 +66,7 @@ async def list_user_sessions(
             id=r.id,
             user_id=str(r.user_id),
             title=r.title,
+            chart_state=r.chart_state_json,
             created_at=r.created_at,
             updated_at=r.updated_at,
         )
@@ -81,7 +85,7 @@ async def get_user_session(
             db=db,
             session_id=session_id,
             user_id=current_user.id,
-            is_admin=(current_user.role == "admin"),
+            is_admin=False,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
@@ -95,6 +99,7 @@ async def get_user_session(
             id=sess.id,
             user_id=str(sess.user_id),
             title=sess.title,
+            chart_state=sess.chart_state_json,
             created_at=sess.created_at,
             updated_at=sess.updated_at,
         ),
@@ -117,6 +122,85 @@ async def get_user_session(
     )
 
 
+class RenameSession(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+@router.patch("/{session_id}")
+async def rename_session(
+    session_id: str,
+    body: RenameSession,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    session = await db.get(WorkbenchSession, session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found")
+    if session.user_id != current_user.id:
+        raise HTTPException(403, "Only the owner can rename a conversation")
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(422, "Enter a title")
+    session.title = title
+    await db.commit()
+    return {"title": title}
+
+
+class ChartStatePayload(BaseModel):
+    document_id: str | None = None
+    filename: str | None = Field(default=None, max_length=255)
+    view: dict[str, Any] | None = None
+
+
+@router.patch("/{session_id}/chart-state")
+async def update_session_chart_state(
+    session_id: str,
+    body: ChartStatePayload,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Persists chart settings and an authorized source document reference for the session."""
+    try:
+        sess = await ensure_session(
+            db=db,
+            session_id=session_id,
+            user_id=current_user.id,
+            is_admin=False,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+    if body.document_id is None and body.view is None:
+        sess.chart_state_json = None
+        await db.commit()
+        return {"chart_state": None}
+
+    if body.document_id:
+        from app.knowledge.models import KnowledgeDocument
+
+        try:
+            doc_uuid = uuid.UUID(body.document_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid document_id") from exc
+        doc = await db.get(KnowledgeDocument, doc_uuid)
+        if doc is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Referenced document not found")
+        if current_user.role != "admin" and (doc.user_id is None or doc.user_id != current_user.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Permission denied: referenced document belongs to another user.",
+            )
+
+    state_payload: dict[str, Any] = {
+        "document_id": body.document_id,
+        "filename": body.filename,
+        "view": body.view,
+    }
+    sess.chart_state_json = state_payload
+    await db.commit()
+    return {"chart_state": state_payload}
+
+
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_user_session(
     session_id: str,
@@ -128,7 +212,7 @@ async def delete_user_session(
             db=db,
             session_id=session_id,
             user_id=current_user.id,
-            is_admin=(current_user.role == "admin"),
+            is_admin=False,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

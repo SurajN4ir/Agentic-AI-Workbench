@@ -17,12 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.audit.service import emit_event
+from app.config import get_settings
 from app.database import AsyncSessionLocal, Base
 from app.knowledge.ocr.base import OCRProcessingError
 
 logger = logging.getLogger("sovereign.knowledge.jobs")
 
-UPLOADS_ROOT = Path("workspace") / "uploads"
 
 
 def safe_upload_filename(filename: str) -> str:
@@ -33,7 +33,7 @@ def safe_upload_filename(filename: str) -> str:
 
 def persist_original_upload(user_id: uuid.UUID, job_id: uuid.UUID, filename: str, content: bytes) -> Path:
     """Stores original uploaded bytes inside workspace/uploads/<user_id>/."""
-    user_dir = UPLOADS_ROOT / str(user_id)
+    user_dir = Path(get_settings().workspace_dir) / "uploads" / str(user_id)
     user_dir.mkdir(parents=True, exist_ok=True)
     target = user_dir / f"{job_id}_{safe_upload_filename(filename)}"
     target.write_bytes(content)

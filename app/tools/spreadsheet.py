@@ -255,11 +255,23 @@ class SafeFormulaEvaluator(ast.NodeVisitor):
         raise ValueError(f"Cannot evaluate node: {type(node).__name__}")
 
 
+def _safe_int_limit(value: Any, default: int, cap: int) -> int:
+    """Coerces limit arguments safely, handling empty strings and None."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    try:
+        parsed = int(float(str(value).strip()))
+    except (ValueError, TypeError):
+        return default
+    return max(1, min(parsed, cap))
+
+
 def execute_spreadsheet(
     file_path: str,
     operation: str = "read",
     params: dict[str, Any] | None = None,
     session_id: str = "default",
+    knowledge_path: str | None = None,
 ) -> SpreadsheetResult:
     """Analyze, filter, aggregate, or compute columns on a workspace tabular dataset."""
     op = operation.lower().strip()
@@ -285,27 +297,14 @@ def execute_spreadsheet(
         return SpreadsheetResult(status=ToolStatus.ERROR, error=f"Path validation failed: {err}")
 
     if not validated_path.exists() or not validated_path.is_file():
-        from app.config import get_settings
-        settings = get_settings()
-        clean_name = Path(file_path).name.lower()
-        alt_path = Path(settings.workspace_dir) / session_id / "uploads" / Path(file_path).name
-        workspace_direct = Path(settings.workspace_dir) / Path(file_path).name
-
-        found_path: Path | None = None
-        if alt_path.exists() and alt_path.is_file():
-            found_path = alt_path
-        elif workspace_direct.exists() and workspace_direct.is_file():
-            found_path = workspace_direct
-        else:
-            store_dir = Path("uploads/knowledge_store")
-            if store_dir.exists():
-                for candidate in store_dir.glob("*"):
-                    if candidate.is_file() and (candidate.name.lower() == clean_name or candidate.name.lower().endswith(f"_{clean_name}")):
-                        found_path = candidate
-                        break
-
-        if found_path is not None and found_path.is_file():
-            validated_path = found_path
+        try:
+            upload = validate_workspace_path(f"uploads/{Path(file_path).name}", session_id, create_parents=False)
+        except (OSError, ValueError):
+            return SpreadsheetResult(status=ToolStatus.ERROR, error="Invalid upload path")
+        if upload.is_file():
+            validated_path = upload
+        elif knowledge_path and Path(knowledge_path).is_file():
+            validated_path = Path(knowledge_path)
         else:
             return SpreadsheetResult(
                 status=ToolStatus.ERROR,
@@ -323,7 +322,7 @@ def execute_spreadsheet(
     total_rows = len(rows)
 
     if op == "read":
-        limit = min(int(params.get("limit", 50)), 500)
+        limit = _safe_int_limit(params.get("limit"), 50, 500)
         sub_rows = rows[:limit]
         summary = (
             f"Successfully read {len(sub_rows)} rows of {total_rows} total rows "
@@ -415,7 +414,7 @@ def execute_spreadsheet(
             if matched:
                 filtered.append(r)
 
-        limit = min(int(params.get("limit", 100)), 1000)
+        limit = _safe_int_limit(params.get("limit"), 100, 1000)
         sub = filtered[:limit]
         summary = (
             f"Filter on '{filter_col} {raw_op} {val}' matched {len(filtered)} rows. "

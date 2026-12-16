@@ -70,11 +70,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Verify DB connectivity on startup — fail fast if misconfigured
     db_ok = await check_database_health()
     if not db_ok:
+        if settings.app_env == "production":
+            raise RuntimeError("Production database failed its startup check.")
         logger.error("Database health check failed on startup. Check database configuration.")
     else:
         try:
             await init_db()
+            if settings.database_backend == "sqlite":
+                # The local launcher uses one process. Jobs cannot outlive its event loop.
+                from sqlalchemy import update
+
+                from app.database import AsyncSessionLocal
+                from app.knowledge.jobs import IngestionJob
+
+                async with AsyncSessionLocal() as db:
+                    await db.execute(update(IngestionJob).where(
+                        IngestionJob.status.in_(["queued", "processing"])
+                    ).values(status="failed", stage="Interrupted",
+                             error_message="Service restarted during indexing. Upload the file again."))
+                    await db.commit()
         except Exception as e:
+            if settings.app_env == "production":
+                raise
             logger.warning("Auto schema init notice: %s", e)
 
     if settings.strict_offline:
@@ -128,7 +145,7 @@ def create_app() -> FastAPI:
             "default-src 'self'; "
             "script-src 'self'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; "
+            "img-src 'self' data: blob:; "
             "connect-src 'self'; "
             "frame-ancestors 'none';"
         )
@@ -243,9 +260,6 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def serve_spa(full_path: str) -> Response:
-            target = frontend_dist / full_path
-            if full_path and target.is_file():
-                return FileResponse(target)
             if full_path.startswith("api/") or full_path in ("health", "ready", "docs", "redoc", "openapi.json"):
                 return JSONResponse({"detail": "Not Found"}, status_code=404)
             return FileResponse(frontend_dist / "index.html")

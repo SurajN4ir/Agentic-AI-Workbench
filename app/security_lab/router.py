@@ -193,7 +193,12 @@ async def _run_job(
                 job["error"] = f"garak exited with code {return_code}. Review the bounded output tail and generated report files."
     except (OSError, RuntimeError, ValueError, TimeoutError) as exc:
         job["status"] = "failed"
-        job["error"] = str(exc)[:1000]
+        job["error"] = (
+            "This event loop cannot launch subprocesses. On Windows use the SQLite "
+            "launcher with a single Uvicorn worker and no reload."
+            if isinstance(exc, NotImplementedError)
+            else str(exc)[:1000] or type(exc).__name__
+        )
         job["output_tail"] = "".join(tail)[-_MAX_LOG_TAIL:]
         logger.warning("Garak job %s failed: %s", key, type(exc).__name__)
     except Exception as exc:  # Keep background task failures visible to the admin.

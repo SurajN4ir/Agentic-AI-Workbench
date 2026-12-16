@@ -9,13 +9,24 @@ from unittest.mock import MagicMock
 import pytest
 from app.knowledge.ocr.base import OCRFailure, OCRProcessingError, OCRResult
 from app.knowledge.ocr.pipeline import OCRPipeline
-from app.knowledge.ocr.tesseract_engine import TesseractOCREngine
+from app.knowledge.ocr.tesseract_engine import TesseractOCREngine, _prepare_table
 from app.knowledge.ocr.vision_engine import preprocess_small_ocr_image
 from app.knowledge.parsers.image_parser import ImageParser
 from PIL import Image
 
 
 class TestOCREngine:
+    def test_only_ruled_tables_are_resampled(self) -> None:
+        with Image.open("eval/fixtures/ocr/table_pump_telemetry.png") as table:
+            original = table.tobytes()
+            prepared, config = _prepare_table(table)
+            assert config == "--psm 6"
+            assert prepared.size == (table.width * 2, table.height * 2)
+            assert table.tobytes() == original
+        for name in ("ambiguous_serial_tag", "clean_specification_plate"):
+            with Image.open(f"eval/fixtures/ocr/{name}.png") as label:
+                assert _prepare_table(label) == (label, "")
+
     def test_small_ocr_images_are_upscaled_without_changing_large_layouts(self) -> None:
         small = Image.new("RGB", (600, 240), color="white")
         table = Image.new("RGB", (650, 260), color="white")

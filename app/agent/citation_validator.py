@@ -910,6 +910,8 @@ class CitationValidator:
                         "no documents were retrieved", "here is", "based on",
                         "according to", "following information", "details below",
                         "retrieved from", "found in the", "as follows", "summary of", "findings:",
+                        "please let me know", "let me know", "feel free", "hope this helps",
+                        "if you have any", "would you like", "can i help", "do you need",
                     )
                 ):
                     continue
@@ -969,7 +971,7 @@ class CitationValidator:
             sanitized_response = (
                 safe_text
                 + "\n\n> [!CAUTION]\n"
-                + "> **Ungrounded Citation & Evidence Warning**: unsupported claims and unverified references were omitted. "
+                + "> **Ungrounded Citation & Evidence Warning**: unsupported claims and unverified references were omitted.\n"
                 + "> Remaining statements passed source, page, quote, numeric, and lexical checks only; this is not semantic entailment proof."
             )
 

@@ -39,7 +39,12 @@ class ToolRegistry:
 
     def __init__(self) -> None:
         self._tools: dict[str, ToolDefinition] = {}
+        from app.config import get_settings
+
         self._register_default_tools()
+        settings = get_settings()
+        if not settings.allow_sandbox:
+            self._tools.pop("code_sandbox", None)
 
     def _register_default_tools(self) -> None:
         # 1. Safe symbolic mathematics (available to all users)
@@ -644,6 +649,7 @@ class ToolRegistry:
             operation=operation,
             params=params,
             session_id=session_id,
+            knowledge_path=input_data.get("_resolved_knowledge_path"),
         )
 
     def _execute_file_io(self, input_data: dict[str, Any], session_id: str) -> ToolResult:
@@ -686,9 +692,7 @@ class ToolRegistry:
             # Resolve workspace path safely
             resolved_path = validate_workspace_path(file_path_str, session_id=session_id)
             if not resolved_path.exists():
-                from app.config import get_settings
-                settings = get_settings()
-                alt_path = Path(settings.workspace_dir) / session_id / "uploads" / file_path_str
+                alt_path = validate_workspace_path(f"uploads/{file_path_str}", session_id, create_parents=False)
                 if alt_path.exists():
                     resolved_path = alt_path
                 else:
@@ -819,8 +823,9 @@ class ToolRegistry:
         try:
             if name == "rag_search":
                 handler_input = {**input_data, "_owner_user_id": None if user.role == "admin" else user.id}
-            elif name == "ocr_extract":
+            elif name in {"ocr_extract", "spreadsheet"}:
                 handler_input = dict(input_data)
+                handler_input.pop("_resolved_knowledge_path", None)
                 file_path_str = str(input_data.get("file_path", "")).strip()
                 if file_path_str and db is not None:
                     from sqlalchemy import desc, select

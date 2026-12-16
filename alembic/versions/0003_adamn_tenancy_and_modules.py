@@ -86,6 +86,11 @@ def upgrade() -> None:
         op.create_index("ix_workspace_memberships_workspace_id", "workspace_memberships", ["workspace_id"])
         op.create_index("ix_workspace_memberships_user_id", "workspace_memberships", ["user_id"])
 
+    if dialect == "postgresql" and not _has_table("industrial_assets"):
+        op.execute('CREATE TABLE industrial_assets (\n\tid UUID NOT NULL, \n\tuser_id UUID, \n\tworkspace_id UUID, \n\tasset_code VARCHAR(64) NOT NULL, \n\tname VARCHAR(200) NOT NULL, \n\tasset_type VARCHAR(100) NOT NULL, \n\tlocation VARCHAR(150) NOT NULL, \n\tstatus VARCHAR(32) NOT NULL, \n\thealth_score INTEGER NOT NULL, \n\ttemperature_c FLOAT, \n\tvibration_mms FLOAT, \n\tpressure_psi FLOAT, \n\tlinked_document VARCHAR(255), \n\tnotes TEXT, \n\tcreated_at TIMESTAMP WITH TIME ZONE NOT NULL, \n\tupdated_at TIMESTAMP WITH TIME ZONE NOT NULL, \n\tPRIMARY KEY (id), \n\tCONSTRAINT uq_asset_per_owner UNIQUE (user_id, asset_code), \n\tFOREIGN KEY(user_id) REFERENCES users (id) ON DELETE SET NULL, \n\tFOREIGN KEY(workspace_id) REFERENCES workspaces (id) ON DELETE SET NULL\n)')
+        op.execute('CREATE INDEX ix_industrial_assets_asset_code ON industrial_assets (asset_code)')
+        op.execute('CREATE INDEX ix_industrial_assets_workspace_id ON industrial_assets (workspace_id)')
+
     if not _has_table("asset_telemetry"):
         op.create_table(
             "asset_telemetry",

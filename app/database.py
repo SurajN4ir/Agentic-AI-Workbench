@@ -12,13 +12,6 @@ import sys
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
-if sys.platform == "win32":
-    import asyncio
-    try:
-        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-    except Exception:  # noqa: S110
-        pass
-
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -27,6 +20,13 @@ from app.config import get_settings
 
 logger = logging.getLogger("sovereign.database")
 settings = get_settings()
+
+# psycopg requires selector sockets on Windows. SQLite has no such requirement
+# and the default proactor loop supports Security Lab subprocesses.
+if sys.platform == "win32" and settings.database_backend == "postgres":
+    import asyncio
+
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 SQLITE_FALLBACK_URL = "sqlite+aiosqlite:///workspace/sovereign_workbench.db"
 
@@ -159,6 +159,10 @@ async def init_db() -> None:
                 _cols = {row[1] for row in _res.fetchall()}
                 if _cols and "workspace_id" not in _cols:
                     await conn.execute(text(f"ALTER TABLE {_tbl} ADD COLUMN workspace_id CHAR(32)"))
+            _ws_res = await conn.execute(text("PRAGMA table_info(workbench_sessions)"))
+            _ws_cols = {row[1] for row in _ws_res.fetchall()}
+            if _ws_cols and "chart_state_json" not in _ws_cols:
+                await conn.execute(text("ALTER TABLE workbench_sessions ADD COLUMN chart_state_json JSON"))
 
     logger.info("Database schema initialized on %s", engine.url.render_as_string(hide_password=True))
 

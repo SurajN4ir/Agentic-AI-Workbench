@@ -26,6 +26,8 @@ logger = logging.getLogger("sovereign.dashboard")
 
 
 def _docker_status() -> str:
+    if not get_settings().allow_sandbox:
+        return "disabled by configuration"
     docker = shutil.which("docker")
     if docker is None:
         return "unavailable (docker CLI not on PATH)"
