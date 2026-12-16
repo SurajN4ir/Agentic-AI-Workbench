@@ -94,6 +94,21 @@ flowchart TD
 
 ---
 
+## Interface Previews
+
+Captured locally against synthetic demo data (`demo_assets/P402_limits.txt` and `demo_assets/P402_readings.csv`) on local Ollama inference:
+
+### 1. Grounded AI Chat & Citation Verification
+![ADAMN AI Chat with Verified Citation Badge](docs/screenshots/01_chat_citations.png)
+
+### 2. Knowledge Hub & Chunk Provenance
+![ADAMN Knowledge Hub Collection and Indexed Document](docs/screenshots/02_knowledge_hub.png)
+
+### 3. Data & Telemetry Interactive Charting
+![ADAMN Interactive Telemetry Chart with Hover Crosshair Tooltip](docs/screenshots/03_telemetry_charts.png)
+
+---
+
 ## Hardware Requirements
 
 | Component | Minimum Specification | Verified Development Environment |
@@ -211,7 +226,16 @@ Optional adapters (`Docling`, `PaddleOCR`, `Qdrant`, `garak`) require explicit e
 
 ## Verified Tests & Quality Checks
 
-The following verification commands are maintained in the repository (latest post-change results are recorded in [docs/WORKBENCH_REVIEW_2026-12-16.md](docs/WORKBENCH_REVIEW_2026-12-16.md)):
+| Check | Scope & Condition | Latest Verified Result |
+|---|---|---|
+| **Python `pytest` Suite** | Full unit, integration, routing, tool & security suite | **396 passed, 1 skipped, 0 failed** (`tests/test_tools/test_adversarial_security.py:71` skipped: Windows symlink privilege) |
+| **SQLite Playwright E2E** | `scripts/submission_check.py` against local Ollama | **19/19 passed** (`interrupted_job_startup` + 18 browser checks, `0` console/HTTP errors) |
+| **PostgreSQL `pgvector` E2E** | `scripts/submission_check.py --postgres` (`pgvector:pg16`, Alembic `0001`–`0005`) | **19/19 passed** (`calculator_only` + 18 browser checks, `0` errors) |
+| **Static Analysis (`Ruff` & `Mypy`)** | `app/`, `tests/`, `scripts/` | **Passed** (`0` Ruff errors; `0` Mypy issues across 113 source files) |
+| **Frontend Lint & Production Build** | `oxlint`, `tsc -b`, `vite build` | **Passed** (`0` warnings/errors across 25 files; `dist/` build exited `0`) |
+| **Docker Sandbox Verification** | `scripts/verify_docker_sandbox_runtime.py` (`python:3.11-slim`, `--network none`) | **12/12 passed** |
+
+The following verification commands are maintained in the repository (detailed logs in [docs/WORKBENCH_REVIEW_2026-12-16.md](docs/WORKBENCH_REVIEW_2026-12-16.md)):
 
 ```powershell
 # 1. Full Python test suite
