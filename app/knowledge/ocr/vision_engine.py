@@ -195,6 +195,15 @@ class VisionModelOCREngine(BaseOCREngine):
         if not self.is_available():
             return self.unavailable_result()
 
+        # VRAM coordination: evict idle heavy models (e.g. a resident 8B coding
+        # model) so vision inference does not OOM on an 8 GB GPU.
+        try:
+            from app.models.lifecycle import get_model_lifecycle_manager
+
+            get_model_lifecycle_manager().evict_other_heavy_sync(self.model_tag, self.base_url)
+        except Exception as exc:  # coordination is best-effort
+            logger.debug("VRAM eviction before OCR skipped: %s", exc)
+
         try:
             pil_img = _load_and_validate_image(image)
             pil_img = preprocess_small_ocr_image(pil_img)

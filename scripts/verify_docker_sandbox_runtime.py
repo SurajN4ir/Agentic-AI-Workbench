@@ -10,13 +10,15 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-EVIDENCE_DIR = ROOT / "eval" / "post-audit-2026-10-26"
+EVIDENCE_DIR = Path(tempfile.mkdtemp(prefix=".completion-docker-", dir=ROOT / "eval"))
 WORKSPACE = EVIDENCE_DIR / "docker-sandbox-workspace"
 OUTPUT = EVIDENCE_DIR / "docker_sandbox_runtime.json"
 IMAGE = "python:3.11-slim"
@@ -41,6 +43,7 @@ class ObservedContainers:
         self._observer = observer
 
     def run(self, *args: Any, **kwargs: Any) -> TrackedContainer:
+        self._observer.run_attempted = True
         container = self._containers.run(*args, **kwargs)
         self._observer.container_id = container.id
         return TrackedContainer(container, self._observer)
@@ -50,6 +53,7 @@ class ObservedClient:
     """Proxy the real SDK client to snapshot HostConfig before the short job exits."""
 
     def __init__(self, client: Any) -> None:
+        self.run_attempted = False
         self._client = client
         self.container_id: str | None = None
         self.host_config: dict[str, Any] | None = None
@@ -97,7 +101,7 @@ def main() -> int:
     )
 
     result: dict[str, Any] = {
-        "date": "2026-10-26",
+        "date": date.today().isoformat(),
         "server": {
             "version": server.get("Version"),
             "os": server.get("Os"),
@@ -206,14 +210,16 @@ def main() -> int:
         f"success={invalid_session.success}; stderr={invalid_session.stderr!r}",
     )
 
-    missing = DockerSandbox(image="127.0.0.1:1/synthetic/no-such-image:never", docker_client=client)
+    probe_client = ObservedClient(client)
+    missing = DockerSandbox(image="127.0.0.1:1/synthetic/no-such-image:never", docker_client=probe_client)
     missing_result = missing.execute("print('must-not-run')", session_id=session, timeout_s=2)
     checks["missing_image_failure"] = check(
         not missing_result.success
         and missing_result.exit_code == -1
-        and "Container error" in missing_result.stderr
+        and not probe_client.run_attempted
+        and not missing_result.isolated
         and "127.0.0.1:1" in missing_result.stderr
-        and "failed to resolve reference" in missing_result.stderr,
+        and "blocked without pulling" in missing_result.stderr,
         f"success={missing_result.success}; exit={missing_result.exit_code}; error={missing_result.stderr[:500]!r}",
     )
 

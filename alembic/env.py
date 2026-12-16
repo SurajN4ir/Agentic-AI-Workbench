@@ -3,9 +3,18 @@ alembic/env.py — Alembic migration environment.
 Reads database URL from environment via app.config (no hardcoded credentials).
 """
 from logging.config import fileConfig
+import logging
 
+import app.approvals.models  # noqa: F401
+import app.artifacts.models  # noqa: F401
+import app.assets.models  # noqa: F401
 import app.audit.models  # noqa: F401 — registers AuditEvent
 import app.identity.models  # noqa: F401 — registers User, Session
+import app.investigations.models  # noqa: F401
+import app.knowledge.jobs  # noqa: F401
+import app.knowledge.models  # noqa: F401
+import app.sessions.models  # noqa: F401
+import app.tenancy.models  # noqa: F401
 
 # Load our models so Alembic can detect schema changes
 from app.database import Base
@@ -16,7 +25,11 @@ from alembic import context
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    try:
+        fileConfig(config.config_file_name)
+    except Exception:
+        # alembic.ini may lack [loggers]/[formatters] sections; migrations must still run.
+        logging.basicConfig(level=logging.INFO)
 
 target_metadata = Base.metadata
 

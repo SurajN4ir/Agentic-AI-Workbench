@@ -65,7 +65,7 @@ def validate_workspace_path(
         raise ValueError("session_id is required for workspace boundary validation.")
 
     clean_session_id = session_id.strip()
-    if not SESSION_ID_PATTERN.match(clean_session_id):
+    if not SESSION_ID_PATTERN.fullmatch(clean_session_id) or clean_session_id.lower() in {"uploads", "models", "qdrant", "artifacts"}:
         raise ValueError(
             f"Invalid session_id '{clean_session_id}'. Must contain only alphanumeric, hyphen, or underscore characters."
         )
@@ -76,6 +76,9 @@ def validate_workspace_path(
     # Determine base workspace directory
     base_dir = base_override or Path(get_settings().workspace_dir)
     session_root = (base_dir / clean_session_id).resolve()
+
+    if session_root.parent != base_dir.resolve() or session_root.name != clean_session_id:
+        raise PermissionError("Invalid session directory")
 
     # Pre-check for traversal tokens in path segments
     normalized_path = path_str.replace("\\", "/")

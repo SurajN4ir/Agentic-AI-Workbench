@@ -355,3 +355,163 @@ async def test_failed_agent_run_does_not_replace_error_with_retrieved_excerpt(te
     assert response.citations_verified is False
     assert response.verified_citations == []
 
+
+@pytest.mark.asyncio
+async def test_agent_service_streams_tokens_and_strips_think_tags(db_session: AsyncSession, test_user: User):
+    """Verifies progressive token streaming from stream_chat without leaking <think> blocks."""
+    from app.models.base import BaseModelProvider
+    from app.models.schemas import ChatMessage, ChatResponse, EmbeddingResponse, ModelResponse
+
+    class TokenStreamingProvider(BaseModelProvider):
+        async def generate(self, model, prompt, system=None, options=None):
+            return ModelResponse(content="ok", model=model)
+
+        async def stream(self, model, prompt, system=None, options=None):
+            yield "ok"
+
+        async def chat(self, model, messages, tools=None, options=None):
+            return ChatResponse(message=ChatMessage(role="assistant", content="fallback"), model=model)
+
+        async def stream_chat(self, model, messages, tools=None, options=None):
+            for chunk in [
+                {"model": model, "message": {"role": "assistant", "content": "<think>internal "}},
+                {"model": model, "message": {"role": "assistant", "content": "note</think>Hello "}},
+                {"model": model, "message": {"role": "assistant", "content": "world!"}, "done": True, "total_duration": 10_000_000},
+            ]:
+                yield chunk
+
+        async def embed(self, model, texts):
+            return EmbeddingResponse(embeddings=[[0.1] * 384 for _ in texts], model=model, dimension=384)
+
+        async def list_models(self):
+            return ["llama3.2:latest"]
+
+        async def health_check(self):
+            return True
+
+    service = AgentService(provider=TokenStreamingProvider())
+    events = []
+    async for ev in service.stream(
+        request=AgentRunRequest(prompt="Say hello"),
+        user=test_user,
+        db=db_session,
+    ):
+        events.append(ev)
+
+    tokens = [e["data"]["delta"] for e in events if e["event"] == "token"]
+    assert "".join(tokens) == "Hello world!"
+    assert "<think>" not in "".join(tokens)
+    done_ev = next(e for e in events if e["event"] == "done")
+    assert done_ev["data"]["response"] == "Hello world!"
+
+
+@pytest.mark.asyncio
+async def test_agent_cancel_endpoint_is_user_scoped(
+    client,
+    db_session: AsyncSession,
+    test_user: User,
+    admin_user: User,
+):
+    """Verifies POST /api/v1/agent/cancel cancels only the owning user's active task."""
+    import asyncio
+
+    from app.agent.router import _active_stream_tasks
+
+    from tests.conftest import auth_headers
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def _slow_task():
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    sid = "sess_cancel_test_1"
+    task = asyncio.create_task(_slow_task())
+    _active_stream_tasks[(str(test_user.id), sid)] = task
+    await started.wait()
+
+    try:
+        # Another user cannot cancel test_user's task
+        other_resp = await client.post(
+            "/api/v1/agent/cancel",
+            json={"session_id": sid},
+            headers=auth_headers(admin_user),
+        )
+        assert other_resp.status_code == 200
+        assert other_resp.json()["cancelled"] is False
+        assert not task.done()
+
+        # Owner cancels their active task
+        owner_resp = await client.post(
+            "/api/v1/agent/cancel",
+            json={"session_id": sid},
+            headers=auth_headers(test_user),
+        )
+        assert owner_resp.status_code == 200
+        assert owner_resp.json()["cancelled"] is True
+        await asyncio.wait_for(cancelled.wait(), timeout=2.0)
+    finally:
+        _active_stream_tasks.pop((str(test_user.id), sid), None)
+        if not task.done():
+            task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_general_question_on_empty_kb_omits_rag_and_citation_directive(
+    db_session: AsyncSession,
+    test_user: User,
+):
+    """General questions with 0 indexed docs should not push rag_search or [Source: ...] fabrication."""
+    from app.agent.citation_validator import CitationValidator
+    from app.agent.graph import AgentGraphBuilder
+    from app.models.base import BaseModelProvider
+    from app.models.schemas import ChatMessage, ChatResponse, EmbeddingResponse, ModelResponse
+
+    captured: dict[str, object] = {}
+
+    class CapturingProvider(BaseModelProvider):
+        async def generate(self, model, prompt, system=None, options=None):
+            return ModelResponse(content="ok", model=model)
+
+        async def stream(self, model, prompt, system=None, options=None):
+            yield "ok"
+
+        async def chat(self, model, messages, tools=None, options=None):
+            captured["messages"] = messages
+            captured["tools"] = tools or []
+            return ChatResponse(
+                message=ChatMessage(role="assistant", content="Security depends on deployment controls."),
+                model=model,
+            )
+
+        async def stream_chat(self, model, messages, tools=None, options=None):
+            yield {}
+
+        async def embed(self, model, texts):
+            return EmbeddingResponse(embeddings=[[0.1] * 384 for _ in texts], model=model, dimension=384)
+
+        async def list_models(self):
+            return ["llama3.2:latest"]
+
+        async def health_check(self):
+            return True
+
+    builder = AgentGraphBuilder(provider=CapturingProvider(), db=db_session)
+    state = await builder.route_node({"prompt": "is this safe and secure?", "user_id": str(test_user.id)})
+    assert "cite every factual sentence using [Source: filename.ext]" not in state["messages"][0]["content"]
+    await builder.reason_node(state)
+    tool_names = {t["function"]["name"] for t in captured["tools"]}  # type: ignore[index]
+    assert "rag_search" not in tool_names
+
+    res = CitationValidator().validate(
+        "Fake [Source: missing.txt].",
+        [{"tool_name": "rag_search", "status": "success", "data": {"results": []}}],
+    )
+    assert "> [!CAUTION]\n> **Ungrounded Citation & Evidence Warning**" in res.sanitized_response
+    assert "\n> Remaining statements" in res.sanitized_response
+

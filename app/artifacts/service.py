@@ -9,7 +9,7 @@ from pathlib import Path
 
 from app.artifacts.models import ArtifactInfo
 from app.config import get_settings
-from app.tools.interface import validate_workspace_path
+from app.tools.interface import SESSION_ID_PATTERN, validate_workspace_path
 
 logger = logging.getLogger("sovereign.artifacts.service")
 
@@ -45,14 +45,18 @@ class ArtifactService:
         """Lists all files generated in the given session workspace directory."""
         settings = get_settings()
         workspace_base = Path(settings.workspace_dir).resolve()
+        if not SESSION_ID_PATTERN.fullmatch(session_id) or session_id.lower() in {"uploads", "models", "qdrant", "artifacts"}:
+            raise ValueError("Invalid workspace identifier")
         session_dir = (workspace_base / session_id).resolve()
+        if session_dir.parent != workspace_base or session_dir.name != session_id:
+            raise ValueError("Invalid workspace directory")
 
         if not session_dir.exists() or not session_dir.is_dir():
             return []
 
         artifacts: list[ArtifactInfo] = []
         for item in sorted(session_dir.rglob("*")):
-            if item.is_file() and not item.name.startswith("."):
+            if item.is_file() and not item.is_symlink() and item.resolve().is_relative_to(session_dir) and not item.name.startswith("."):
                 rel_path = item.relative_to(session_dir).as_posix()
                 mime = cls.get_mime_type(item)
                 artifacts.append(
@@ -80,3 +84,11 @@ class ArtifactService:
 
         mime = ArtifactService.get_mime_type(safe_path)
         return safe_path, mime
+
+    @staticmethod
+    def delete_artifact_file(session_id: str, filename: str) -> None:
+        """Deletes a validated deliverable inside the session workspace."""
+        safe_path = validate_workspace_path(filename, session_id, create_parents=False)
+        if not safe_path.exists() or not safe_path.is_file():
+            raise FileNotFoundError(f"Artifact '{filename}' not found in session '{session_id}'.")
+        safe_path.unlink()

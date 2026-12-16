@@ -6,6 +6,7 @@ strictly bounded inside session-scoped workspace directories.
 """
 
 import logging
+import zlib
 from pathlib import Path
 
 import docx
@@ -126,6 +127,8 @@ class ArtifactGenerator:
 
                 doc.add_paragraph().paragraph_format.space_after = Pt(8)
 
+        if spec.chart_png:
+            doc.add_picture(spec.chart_image(), width=Inches(6))
         doc.save(str(target_path))
         logger.info("Generated Word deliverable at %s", target_path)
         return target_path
@@ -183,6 +186,13 @@ class ArtifactGenerator:
                         max_len = len(val_str)
                 ws.column_dimensions[col_letter].width = max(max_len + 4, 12)
 
+        if spec.chart_png:
+            from openpyxl.drawing.image import Image as SheetImage
+
+            chart = SheetImage(spec.chart_image())
+            chart.height = int(850 * chart.height / chart.width)
+            chart.width = 850
+            wb.create_sheet("Chart").add_image(chart, "B2")
         wb.save(str(target_path))
         logger.info("Generated Excel deliverable at %s", target_path)
         return target_path
@@ -240,6 +250,9 @@ class ArtifactGenerator:
                         for paragraph in cell.text_frame.paragraphs:
                             paragraph.font.size = PptxPt(12)
 
+        if spec.chart_png:
+            slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+            slide.shapes.add_picture(spec.chart_image(), PptxInches(0.66), PptxInches(0.5), width=PptxInches(12))
         presentation.save(str(target_path))
         logger.info("Generated PowerPoint deliverable at %s", target_path)
         return target_path
@@ -306,6 +319,24 @@ class ArtifactGenerator:
             stream = f"{content_obj} 0 obj\n<< /Length {len(content)} >>\nstream\n".encode("ascii") + content + b"\nendstream\nendobj\n"
             objects.extend([page, stream])
 
+        if spec.chart_png:
+            from PIL import Image
+
+            with Image.open(spec.chart_image()) as chart:
+                width, height = chart.size
+                pixels = zlib.compress(chart.tobytes())
+            page_id = first_page_obj + len(objects)
+            page_refs.append(page_id)
+            scale = min(540 / width, 710 / height)
+            draw = f"q {width * scale:.2f} 0 0 {height * scale:.2f} 36 {750 - height * scale:.2f} cm /Plot Do Q".encode()
+            objects.extend([
+                (f"{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                 f"/Resources << /XObject << /Plot {page_id + 2} 0 R >> >> /Contents {page_id + 1} 0 R >>\nendobj\n").encode(),
+                f"{page_id + 1} 0 obj\n<< /Length {len(draw)} >>\nstream\n".encode() + draw + b"\nendstream\nendobj\n",
+                (f"{page_id + 2} 0 obj\n<< /Type /XObject /Subtype /Image /Width {width} /Height {height} "
+                 f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {len(pixels)} >>\nstream\n").encode()
+                + pixels + b"\nendstream\nendobj\n",
+            ])
         pages_kids = " ".join(f"{page_ref} 0 R" for page_ref in page_refs)
         base_objects = [
             b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
@@ -333,7 +364,9 @@ class ArtifactGenerator:
     def generate_markdown(spec: ReportSpec, session_id: str) -> Path:
         """Generates a GitHub-flavored Markdown report."""
         filename = spec.filename
-        if not filename.lower().endswith((".md", ".txt")):
+        if filename.lower().endswith(".markdown"):
+            filename = filename[:-9] + ".md"
+        elif not filename.lower().endswith((".md", ".txt")):
             filename = f"{filename}.md"
 
         target_path = validate_workspace_path(filename, session_id, create_parents=True)

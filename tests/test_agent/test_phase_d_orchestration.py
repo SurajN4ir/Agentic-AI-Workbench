@@ -16,6 +16,23 @@ from app.tools.registry import ToolRegistry
 
 
 @pytest.mark.asyncio
+async def test_investigation_tools_are_read_only_even_for_admin():
+    provider = MagicMock()
+    provider.chat = AsyncMock(return_value=ChatResponse(
+        message=ChatMessage(role="assistant", content="Review needed."), model="llama3.2:latest",
+    ))
+    builder = AgentGraphBuilder(provider=provider, tool_registry=ToolRegistry())
+    await builder.reason_node({"investigation_only": True, "user_role": "admin", "prompt": "Compare readings"})
+    tools = provider.chat.await_args.kwargs["tools"]
+    assert {schema["function"]["name"] for schema in tools} == {"rag_search"}
+    with pytest.raises(PermissionError, match="Investigation mode"):
+        await builder.tool_node({
+            "investigation_only": True, "user_role": "admin",
+            "tool_calls": [{"function": {"name": "doc_gen", "arguments": {}}}],
+        })
+
+
+@pytest.mark.asyncio
 async def test_phase_d_plan_propagation_and_bounded_citation_correction():
     provider = MagicMock()
     provider.chat = AsyncMock(
@@ -131,3 +148,58 @@ async def test_empty_synthesis_with_tool_error_is_failed_not_successful():
     assert outcome["status"] == "failed"
     assert "code_sandbox" in outcome["final_response"]
     assert "pandas missing" in outcome["final_response"]
+
+
+@pytest.mark.asyncio
+async def test_document_lookup_is_read_only_and_never_requires_calibration_code():
+    prompt = "According to data.pdf what is the calibration interval?"
+    route = TaskRouter().route(prompt=prompt)
+    assert route.target_tools == ["rag_search"]
+    builder = AgentGraphBuilder(provider=MagicMock(), tool_registry=ToolRegistry())
+    state = {"prompt": prompt, "user_role": "admin", "route_decision": route.model_dump(),
+             "tool_results": [{"tool_name": "rag_search", "status": "success"}]}
+    assert builder.determine_unsatisfied_tool_requirement(state) is None
+    with pytest.raises(PermissionError):
+        await builder.tool_node({**state, "tool_calls": [{"function": {"name": "code_sandbox", "arguments": {}}}]})
+
+
+@pytest.mark.asyncio
+async def test_vision_respects_session_directory(tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "workspace_dir", str(tmp_path))
+    outside = tmp_path / "label.png"
+    outside.write_bytes(b"synthetic")
+    builder = AgentGraphBuilder(provider=MagicMock(), tool_registry=ToolRegistry())
+    state = {"prompt": "Inspect image", "session_id": "owned",
+             "file_metadata": [{"filename": "label.png", "filepath": str(outside), "extension": "png"}]}
+    result = await builder.route_node(state)
+    assert "images" not in result["messages"][-1]
+    (tmp_path / "owned").mkdir()
+    (tmp_path / "owned" / "label.png").write_bytes(b"synthetic")
+    result = await builder.route_node(state)
+    assert result["messages"][-1]["images"]
+
+
+@pytest.mark.asyncio
+async def test_fallback_records_actual_model_and_preserves_failure():
+    provider = MagicMock()
+    provider.chat = AsyncMock(side_effect=[
+        RuntimeError("unavailable"),
+        ChatResponse(message=ChatMessage(role="assistant", content="Hello"), model="secondary"),
+    ])
+    builder = AgentGraphBuilder(provider=provider)
+    state = {"prompt": "hello", "model_tag": "primary", "route_decision": {"fallback_model": "secondary"}}
+    result = await builder.reason_node(state)
+    assert result["model_tag"] == "secondary" and provider.chat.await_count == 2
+    provider.chat = AsyncMock(side_effect=RuntimeError("private diagnostic"))
+    failed = await builder.reason_node(state)
+    assert provider.chat.await_count == 2 and builder.should_continue(failed) == "synthesize_node"
+    final = await builder.synthesize_node(failed)
+    assert final["status"] == "error" and "private diagnostic" not in final["final_response"]
+    provider.chat.reset_mock()
+    failed = await builder.reason_node({**state, "messages": [{"role": "user", "images": ["synthetic"]}]})
+    assert failed["status"] == "error" and provider.chat.await_count == 2
+    assert not any(m.get("images") for m in provider.chat.await_args.kwargs["messages"])
+    assert provider.chat.await_args.kwargs["tools"] is None
+    assert (await builder.synthesize_node({"final_response": ""}))["status"] == "error"

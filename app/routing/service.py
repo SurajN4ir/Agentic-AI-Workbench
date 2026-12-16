@@ -83,6 +83,15 @@ RAG_SIGNALS = (
     "uploaded document",
     "attached specification",
     "attached document",
+    "internal document",
+    "internal documents",
+    "internal records",
+    "company document",
+    "company documents",
+    "cite the source",
+    "cite the document",
+    "search the document",
+    "search the documents",
     "according to the uploaded",
     "according to the attached",
     "in the knowledge base",
@@ -206,6 +215,7 @@ def _analyze_multi_intents(
     # 2. Knowledge retrieval
     if (
         has_doc
+        or bool(re.search(r"\b(?:according to|cite|from|in|lookup|summarize)\b.*\.(?:pdf|txt|docx|md)\b", p))
         or any(sig in p for sig in RAG_SIGNALS)
         or any(w in p for w in ("specification", "manual", "specifications", "policy", "knowledge", "search docs"))
     ):

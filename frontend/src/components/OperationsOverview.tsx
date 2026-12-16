@@ -39,6 +39,7 @@ interface OperationsOverviewProps {
       | 'approvals'
       | 'benchmarks'
       | 'observability'
+      | 'governance'
       | 'integrations'
   ) => void
   onLaunchPrompt: (prompt: string) => void
@@ -61,6 +62,11 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
     Array<{ id: string; event_type: string; resource_type: string | null; outcome: string; summary: string | null; created_at: string }>
   >([])
   const [loadingStats, setLoadingStats] = useState(true)
+  const [summary, setSummary] = useState<any>(null)
+
+  useEffect(() => {
+    api.dashboardSummary().then(setSummary).catch(() => {})
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -111,12 +117,13 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
   const dbOnline = ready?.database === 'ok'
   const ollamaOnline = ready?.ollama === 'ok'
 
+  const dockerOk = summary?.docker_sandbox?.startsWith('available')
   const subsystemNodes = [
-    { label: 'LOCAL LLM', status: ollamaOnline ? 'ONLINE' : 'STANDBY', ok: ollamaOnline, sub: '127.0.0.1:11434' },
-    { label: 'FASTAPI CORE', status: apiOnline ? 'ONLINE' : 'CHECKING', ok: apiOnline, sub: '127.0.0.1:8000' },
-    { label: 'DATABASE', status: dbOnline ? 'ONLINE' : 'STANDBY', ok: dbOnline, sub: 'SQLite / pgvector' },
-    { label: 'AGENT ENGINE', status: 'BOUNDED', ok: true, sub: 'LangGraph ReAct' },
-    { label: 'DOCKER SANDBOX', status: 'ISOLATED', ok: true, sub: 'network_mode=none' },
+    { label: 'LOCAL LLM', status: ollamaOnline ? 'ONLINE' : 'STANDBY', ok: ollamaOnline, sub: summary?.ollama?.installed_models ? `${summary.ollama.installed_models.length} installed` : '127.0.0.1:11434' },
+    { label: 'FASTAPI CORE', status: apiOnline ? 'ONLINE' : 'CHECKING', ok: apiOnline, sub: window.location.host || 'local' },
+    { label: 'DATABASE', status: dbOnline ? 'ONLINE' : 'STANDBY', ok: dbOnline, sub: summary?.scope ?? 'SQLite / pgvector' },
+    { label: 'CPU / RAM', status: summary?.system?.cpu_percent !== undefined ? `${summary.system.cpu_percent}% CPU` : '—', ok: summary?.system?.cpu_percent !== undefined, sub: summary?.system?.ram_percent !== undefined ? `${summary.system.ram_percent}% RAM` : 'psutil' },
+    { label: 'DOCKER SANDBOX', status: dockerOk ? 'DAEMON UP' : 'CHECK', ok: dockerOk, sub: summary?.docker_sandbox ?? 'probing…' },
   ]
 
   return (
@@ -135,7 +142,7 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
               </h2>
               <p className="max-w-2xl text-sm text-neutral-300">
                 Signed in as <span className="font-semibold text-white">{currentUser.username}</span> ({currentUser.role}).
-                All LLM inference, document retrieval, symbolic math, and Docker execution run locally on this machine.
+                Review connected services and resource usage here.
               </p>
             </div>
             <div className="flex flex-wrap gap-3">
@@ -231,9 +238,14 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
               <span>Security & Governance</span>
               <ShieldCheck className="h-4 w-4 text-emerald-400" />
             </div>
-            <div className="mt-2 text-2xl font-bold text-emerald-400">ENFORCED</div>
+            <div className="mt-2 text-2xl font-bold text-emerald-400">
+              {summary ? (summary.pending_approvals ? `${summary.pending_approvals} Pending` : 'RBAC Active') : '...'}
+            </div>
             <div className="mt-1 font-mono text-[11px] text-neutral-400">
-              JWT RBAC ({currentUser.role.toUpperCase()}) · Citation Guard
+              GPU: {summary?.gpu?.used_mb ?? '—'} / {summary?.gpu?.total_mb ?? '—'} MB ({summary?.gpu?.source ?? 'probe'})
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-neutral-400">
+              Assets: {summary?.assets?.total ?? '—'} · Investigations: {summary?.investigations ?? '—'} · Pending approvals: {summary?.pending_approvals ?? '—'}
             </div>
           </div>
         </section>
@@ -289,14 +301,14 @@ export const OperationsOverview: React.FC<OperationsOverviewProps> = ({
                 <div>
                   <Terminal className="h-5 w-5 text-amber-400" />
                   <h4 className="mt-2.5 text-sm font-semibold text-white group-hover:text-cyan-300">
-                    Isolated Docker Sandbox & SymPy
+                    Calculations
                   </h4>
                   <p className="mt-1 text-xs leading-relaxed text-neutral-400">
-                    Execute Python scripts inside an unnetworked container (`network=none`) or evaluate SymPy math.
+                    Evaluate formulas or solve equations using SymPy.
                   </p>
                 </div>
                 <div className="mt-3 flex items-center gap-1 text-xs font-medium text-cyan-400">
-                  Open Sandbox <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                  Open calculator <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
                 </div>
               </button>
 

@@ -1,0 +1,1 @@
+"""ADAMN dashboard router package."""

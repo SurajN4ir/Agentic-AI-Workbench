@@ -18,6 +18,7 @@ class WorkbenchState(TypedDict, total=False):
     All state transitions are deterministic and bound by max_iterations.
     """
     session_id: str
+    investigation_only: bool
     user_id: str
     user_role: str
     username: str
@@ -28,6 +29,7 @@ class WorkbenchState(TypedDict, total=False):
     intents: list[str]
     execution_plan: list[str]
     model_tag: str
+    text_only_fallback: bool
     messages: list[dict[str, Any]]
     tool_calls: list[dict[str, Any]]
     tool_results: list[dict[str, Any]]
@@ -44,6 +46,7 @@ class WorkbenchState(TypedDict, total=False):
 
 class AgentRunRequest(BaseModel):
     """Request payload for running an agent task."""
+    investigation_only: bool = False
     prompt: str = Field(..., min_length=1, description="User instruction or task prompt")
     session_id: str | None = Field(default=None, description="Optional persistent session identifier (UUID)")
     role_override: str | None = Field(default=None, description="Optional manual role override: reasoning, coding, auto")

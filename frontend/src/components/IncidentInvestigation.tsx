@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api/client'
+import type { CitationDetail } from '../types/workbench'
 import type { IndustrialAssetItem } from './AssetRegistry'
-import { AlertCircle, CheckCircle2, FileSearch, Play, ShieldCheck, Sparkles } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Download, FileSearch, History, Play, ShieldCheck, Sparkles } from 'lucide-react'
 
 interface SearchHit {
   filename: string
@@ -10,7 +11,32 @@ interface SearchHit {
   similarity: number
 }
 
+// Only compare a single explicit observation with a matching, attributed limit.
+function compareTemperature(asset: string, symptom: string, hits: SearchHit[]) {
+  const readings = [...symptom.matchAll(/\b((?:bearing|oil|motor|winding) temperature) (?:reached|is|was|at|measured at) (-?\d{1,4}(?:\.\d{1,3})?)\s*°?C\b/gi)]
+  if (!asset.trim() || readings.length !== 1 || symptom.match(/-?\d+(?:\.\d+)?\s*°?[CFK]\b/gi)?.length !== 1) return ''
+  const [, quantity, reading] = readings[0]
+  const limits = hits.flatMap(hit => hit.content.split(/\r?\n|(?<=\.)\s+/).flatMap(sentence => {
+    const m = sentence.trim().match(/^(?:pump |asset |unit )?([\w-]+) ((?:bearing|oil|motor|winding) temperature) (?:limit is|must not exceed|limit:)\s+(-?\d{1,4}(?:\.\d{1,3})?)\s*°?C\b/i)
+    return m && m[1].toLowerCase() === asset.trim().toLowerCase() && m[2].toLowerCase() === quantity.toLowerCase()
+      ? [{limit: m[3], source: hit.filename, sentence: sentence.trim()}] : []
+  }))
+  if (!limits.length || limits.some(item => Number(item.limit) !== Number(limits[0].limit))) return ''
+  const {limit, source, sentence} = limits[0]
+  const delta = Math.round(Number(reading) * 1000) - Math.round(Number(limit) * 1000)
+  const comparison = delta === 0 ? 'at the limit' : `${Math.abs(delta) / 1000} C ${delta > 0 ? "above" : "below"} the limit`
+  return [
+    'Calculated comparison of the reported reading with the retrieved limit',
+    `${quantity} of ${reading} C is ${comparison} (${reading} - ${limit} = ${delta / 1000} C).`,
+    `Source: ${source} — ${sentence}`,
+    'Confirm the operating conditions and cause with a supervisor before acting.',
+    '',
+  ].join('\n')
+}
+
 interface InvestigationResult {
+  sessionId: string
+  citations: CitationDetail[]
   assetCode: string
   symptom: string
   evidenceHits: SearchHit[]
@@ -23,7 +49,7 @@ interface InvestigationResult {
 
 interface IncidentInvestigationProps {
   initialAsset?: IndustrialAssetItem | null
-  onSubmitApproval: (target: string, action: string, evidence: string) => void
+  onSubmitApproval: (target: string, action: string, evidence: string, session: string, citations: CitationDetail[]) => void
   onOpenWorkbench: (prompt: string) => void
 }
 
@@ -42,6 +68,24 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<InvestigationResult | null>(null)
+  const [savedId, setSavedId] = useState<string | null>(null)
+  const [history, setHistory] = useState<any[]>([])
+  const [saveNote, setSaveNote] = useState<string | null>(null)
+
+  const loadHistory = async () => {
+    try { setHistory(await api.listInvestigations()) } catch { /* history is best-effort */ }
+  }
+  useEffect(() => { void loadHistory() }, [])
+
+  const exportReport = async (id: string, fmt: 'md' | 'docx' | 'pdf' = 'md') => {
+    try {
+      const blob = fmt === 'md' ? await api.exportInvestigationMd(id) : await api.exportInvestigation(id, fmt)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url; a.download = `investigation_${id.slice(0, 8)}.${fmt}`; a.click()
+      URL.revokeObjectURL(url)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Export failed') }
+  }
 
   useEffect(() => {
     const token = api.getToken()
@@ -65,6 +109,9 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
   const runInvestigation = async () => {
     if (!symptom.trim()) return
     setRunning(true)
+    setResult(null)
+    setSavedId(null)
+    setSaveNote(null)
     setError(null)
     const t0 = performance.now()
     const steps: InvestigationResult['steps'] = []
@@ -82,7 +129,8 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         headers,
         body: JSON.stringify({ query: `${assetCode} ${symptom}`, top_k: 4 }),
       })
-      const searchData = searchRes.ok ? await searchRes.json() : { results: [] }
+      if (!searchRes.ok) throw new Error(`Evidence search failed (HTTP ${searchRes.status}). Retry the investigation.`)
+      const searchData = await searchRes.json()
       const hits: SearchHit[] = Array.isArray(searchData.results) ? searchData.results : []
       steps.push({
         label: '1. Hybrid RAG Retrieval',
@@ -102,37 +150,76 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         headers,
         body: JSON.stringify({
           prompt: agentPrompt,
+          investigation_only: true,
           session_id: `inv_${Date.now().toString(36)}`,
           role_override: 'reasoning',
         }),
       })
       const agentData = await agentRes.json()
       if (!agentRes.ok) throw new Error(agentData.detail || `Agent error (${agentRes.status})`)
+      if (agentData.status !== 'completed' || !agentData.response?.trim()) {
+        throw new Error('The agent did not complete the investigation. Check the local model and retry.')
+      }
+      const verified = agentData.citations_verified === true && agentData.citation_details?.some(
+        (citation: { status: string }) => citation.status === 'SUPPORTED'
+      ) === true
 
+      const failures = (agentData.tool_results ?? [])
+        .filter((tool: { status: string }) => tool.status === 'error')
+        .map((tool: { tool_name: string }) => tool.tool_name)
+      const warning = failures.length ? `Tool errors (${failures.join(', ')}). Verify the analysis manually.` : ''
       steps.push({
         label: '2. LangGraph Agent Synthesis',
-        status: 'done',
+        status: warning || agentData.evidence_fallback_used ? 'warn' : 'done',
         detail: `Model: ${agentData.model_used || 'local'} · Tool calls: ${agentData.tool_calls_count ?? 0}`,
       })
       steps.push({
         label: '3. Unit-Aware Citation Guard',
-        status: agentData.citations_verified ? 'done' : 'warn',
+        status: verified ? 'done' : 'warn',
         detail:
-          agentData.citations_verified === true
-            ? 'All cited values and sources verified.'
+          verified
+            ? 'Source citations matched retrieved evidence. Review the conclusions.'
             : 'Some claims flagged or ungrounded; review evidence carefully.',
       })
 
-      setResult({
+      const comparison = compareTemperature(assetCode, symptom, hits)
+      const analysis = [
+        comparison, warning,
+        !verified || warning
+          ? 'Root cause undetermined. Model conclusions withheld pending evidence review.'
+          : agentData.evidence_fallback_used
+            ? 'Evidence excerpt only. The model analysis could not be verified.'
+            : 'Agent response. Confirm hypotheses independently.',
+        verified && !warning ? agentData.response : '',
+      ].filter(Boolean).join('\n')
+      const resObj: InvestigationResult = {
+        sessionId: agentData.session_id,
+        citations: agentData.citation_details ?? [],
         assetCode,
         symptom,
         evidenceHits: hits,
-        analysis: agentData.response || '',
-        citationsVerified: agentData.citations_verified ?? null,
+        analysis,
+        citationsVerified: verified,
         modelUsed: agentData.model_used || 'local',
         durationMs: Math.round(performance.now() - t0),
         steps,
-      })
+      }
+      setResult(resObj)
+      setSavedId(null); setSaveNote(null)
+      // Keep unsupported claims out of saved reports and approval requests.
+      try {
+        const saved = await api.createInvestigation({
+          asset_code: assetCode, symptom, evidence: hits,
+          analysis, citations_verified: verified,
+          model_used: agentData.model_used || 'local', session_id: agentData.session_id,
+        })
+        setSavedId(saved.id)
+        setSaveNote(`Saved as investigation ${saved.id.slice(0, 8)} — exportable as a Markdown report.`)
+        void loadHistory()
+      } catch (e) {
+        setSavedId(null)
+        setSaveNote(`Run completed but persistence failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Investigation failed')
     } finally {
@@ -154,7 +241,7 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         </div>
 
         {error && (
-          <div className="rounded-xl border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-300">
+          <div role="alert" className="rounded-xl border border-red-800/70 bg-red-950/40 px-4 py-3 text-xs text-red-300">
             {error}
           </div>
         )}
@@ -162,8 +249,9 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
         <div className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-4">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <div>
-              <label className="block text-[11px] font-medium text-neutral-400 mb-1">Target Asset Code</label>
+              <label htmlFor="inv-asset-code" className="block text-[11px] font-medium text-neutral-400 mb-1">Target Asset Code</label>
               <input
+                id="inv-asset-code"
                 list="registered-assets-list"
                 value={assetCode}
                 onChange={(e) => setAssetCode(e.target.value)}
@@ -176,8 +264,9 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
               </datalist>
             </div>
             <div className="md:col-span-2">
-              <label className="block text-[11px] font-medium text-neutral-400 mb-1">Observed Anomaly / Symptom</label>
+              <label htmlFor="inv-symptom" className="block text-[11px] font-medium text-neutral-400 mb-1">Observed Anomaly / Symptom</label>
               <input
+                id="inv-symptom"
                 value={symptom}
                 onChange={(e) => setSymptom(e.target.value)}
                 className="w-full rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs text-white"
@@ -223,13 +312,32 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
                 <div className="whitespace-pre-wrap text-xs leading-relaxed text-neutral-200 rounded-xl border border-white/5 bg-black/25 p-4">
                   {result.analysis}
                 </div>
+                {saveNote && <p className="text-[11px] text-neutral-400">{saveNote}</p>}
                 <div className="flex flex-wrap gap-2">
+                  {savedId && (
+                    <>
+                      <button onClick={() => void exportReport(savedId)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
+                        <Download className="h-3.5 w-3.5" /> Export .md
+                      </button>
+                      <button onClick={() => void exportReport(savedId, 'docx')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
+                        <Download className="h-3.5 w-3.5" /> Export .docx
+                      </button>
+                      <button onClick={() => void exportReport(savedId, 'pdf')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-600/50 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-900/50">
+                        <Download className="h-3.5 w-3.5" /> Export .pdf
+                      </button>
+                    </>
+                  )}
                   <button
                     onClick={() =>
                       onSubmitApproval(
                         result.assetCode,
                         `Incident corrective action for ${result.assetCode}`,
-                        result.analysis.slice(0, 1200)
+                        result.analysis.slice(0, 1200),
+                        result.sessionId,
+                        result.citations
                       )
                     }
                     className="inline-flex items-center gap-1.5 rounded-lg border border-amber-600/50 bg-amber-950/40 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-900/50"
@@ -288,6 +396,19 @@ export const IncidentInvestigation: React.FC<IncidentInvestigationProps> = ({
             </div>
           </div>
         )}
+        <section className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400 flex items-center gap-2"><History className="h-4 w-4 text-cyan-400" /> Saved Investigations ({history.length})</h3>
+          {history.length === 0 ? <p className="text-xs text-neutral-500">No saved investigations yet. Run one above — it persists with its evidence and agent analysis.</p> : history.map((h) => (
+            <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-[11px]">
+              <span className="text-neutral-300"><span className="font-mono text-cyan-300">{h.asset_code}</span> · {h.status} · {new Date(h.created_at).toLocaleString()} · citations: {h.citations_verified === null ? 'n/a' : String(h.citations_verified)}</span>
+              <span className="flex gap-1">
+                <button onClick={() => void exportReport(h.id, 'md')} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .md</button>
+                <button onClick={() => void exportReport(h.id, 'docx')} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .docx</button>
+                <button onClick={() => void exportReport(h.id, 'pdf')} className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-neutral-200 hover:bg-white/5"><Download className="h-3 w-3" /> .pdf</button>
+              </span>
+            </div>
+          ))}
+        </section>
       </div>
     </div>
   )

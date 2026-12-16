@@ -39,7 +39,6 @@ async def test_artifact_listing_and_download(
         sections=[TextBlock(body="No structural anomalies detected.")],
         filename="summary.docx",
     )
-    ArtifactGenerator.generate_docx(spec, session_id)
 
     headers = auth_headers(test_user)
 
@@ -48,6 +47,8 @@ async def test_artifact_listing_and_download(
 
     await ensure_session(db_session, session_id=session_id, user_id=test_user.id)
     await db_session.commit()
+
+    ArtifactGenerator.generate_docx(spec, session_id)
 
     # 2. List artifacts
     list_resp = await client.get(f"/api/v1/artifacts/{session_id}", headers=headers)
@@ -149,3 +150,12 @@ async def test_generate_artifact_endpoint(
     d2 = r2.json()
     assert d2["filename"] == "api_data.xlsx"
     assert d2["mime_type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    # 3. Delete artifact and confirm removal + traversal rejection
+    trav_del = await client.delete(f"/api/v1/artifacts/{session_id}/..%2F..%2Fsecret.txt", headers=headers)
+    assert trav_del.status_code in (400, 403, 404)
+
+    del_resp = await client.delete(f"/api/v1/artifacts/{session_id}/api_report.docx", headers=headers)
+    assert del_resp.status_code == 204
+    after_del = await client.get(f"/api/v1/artifacts/{session_id}/api_report.docx", headers=headers)
+    assert after_del.status_code == 404

@@ -30,6 +30,10 @@ class WorkbenchSession(Base):
         index=True,
     )
     title: Mapped[str] = mapped_column(sa.String(200), nullable=False, default="New chat")
+    chart_state_json: Mapped[dict[str, Any] | None] = mapped_column(
+        sa.JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         nullable=False,

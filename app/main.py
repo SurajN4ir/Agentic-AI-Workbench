@@ -27,20 +27,26 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app.agent.router import router as agent_router
+from app.analytics.router import router as analytics_router
 from app.approvals.router import router as approvals_router
 from app.artifacts.router import router as artifacts_router
 from app.assets.router import router as assets_router
 from app.audit.router import router as audit_router
 from app.benchmarks.router import router as benchmarks_router
 from app.config import get_settings
+from app.dashboard.router import router as dashboard_router
 from app.database import check_database_health, engine, init_db
+from app.identity.admin_router import router as admin_users_router
 from app.identity.dependencies import get_current_user
 from app.identity.router import router as auth_router
 from app.integrations.router import router as integrations_router
+from app.investigations.router import router as investigations_router
 from app.knowledge.router import router as knowledge_router
+from app.models.router import router as model_ops_router
 from app.routing.router import router as routing_router
 from app.security_lab.router import router as security_lab_router
 from app.sessions.router import router as sessions_router
+from app.tenancy.router import router as tenancy_router
 from app.tools.router import router as tools_router
 
 # ─── Logging setup ───────────────────────────────────────────────────────────
@@ -64,11 +70,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Verify DB connectivity on startup — fail fast if misconfigured
     db_ok = await check_database_health()
     if not db_ok:
+        if settings.app_env == "production":
+            raise RuntimeError("Production database failed its startup check.")
         logger.error("Database health check failed on startup. Check database configuration.")
     else:
         try:
             await init_db()
+            if settings.database_backend == "sqlite":
+                # The local launcher uses one process. Jobs cannot outlive its event loop.
+                from sqlalchemy import update
+
+                from app.database import AsyncSessionLocal
+                from app.knowledge.jobs import IngestionJob
+
+                async with AsyncSessionLocal() as db:
+                    await db.execute(update(IngestionJob).where(
+                        IngestionJob.status.in_(["queued", "processing"])
+                    ).values(status="failed", stage="Interrupted",
+                             error_message="Service restarted during indexing. Upload the file again."))
+                    await db.commit()
         except Exception as e:
+            if settings.app_env == "production":
+                raise
             logger.warning("Auto schema init notice: %s", e)
 
     if settings.strict_offline:
@@ -122,7 +145,7 @@ def create_app() -> FastAPI:
             "default-src 'self'; "
             "script-src 'self'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data:; "
+            "img-src 'self' data: blob:; "
             "connect-src 'self'; "
             "frame-ancestors 'none';"
         )
@@ -153,6 +176,12 @@ def create_app() -> FastAPI:
     app.include_router(sessions_router, prefix="/api/v1")
     app.include_router(approvals_router, prefix="/api/v1")
     app.include_router(assets_router, prefix="/api/v1")
+    app.include_router(analytics_router, prefix="/api/v1")
+    app.include_router(investigations_router, prefix="/api/v1")
+    app.include_router(dashboard_router, prefix="/api/v1")
+    app.include_router(model_ops_router, prefix="/api/v1")
+    app.include_router(admin_users_router, prefix="/api/v1")
+    app.include_router(tenancy_router, prefix="/api/v1")
 
 
 
@@ -231,9 +260,6 @@ def create_app() -> FastAPI:
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def serve_spa(full_path: str) -> Response:
-            target = frontend_dist / full_path
-            if full_path and target.is_file():
-                return FileResponse(target)
             if full_path.startswith("api/") or full_path in ("health", "ready", "docs", "redoc", "openapi.json"):
                 return JSONResponse({"detail": "Not Found"}, status_code=404)
             return FileResponse(frontend_dist / "index.html")

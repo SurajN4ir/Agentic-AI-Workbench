@@ -4,9 +4,12 @@ app/artifacts/models.py
 Schemas and primitives for structured report generation and artifact downloads.
 """
 
+import base64
+from io import BytesIO
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from PIL import Image
+from pydantic import BaseModel, Field, field_validator
 
 
 class TextBlock(BaseModel):
@@ -22,7 +25,32 @@ class TableBlock(BaseModel):
     caption: str | None = Field(default=None, description="Optional table caption")
 
 
-class ReportSpec(BaseModel):
+class ChartAttachment(BaseModel):
+    chart_png: str | None = Field(default=None, max_length=3_000_000)
+
+    @field_validator("chart_png")
+    @classmethod
+    def validate_chart(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            with Image.open(BytesIO(base64.b64decode(value, validate=True)), formats=["PNG"]) as image:
+                if image.width > 2400 or image.height > 1800 or getattr(image, "is_animated", False):
+                    raise ValueError("Unsupported chart dimensions")
+                image.load()
+                clean = BytesIO()
+                rgb = image.convert("RGB")
+                rgb.info.clear()
+                rgb.save(clean, format="PNG")
+                return base64.b64encode(clean.getvalue()).decode("ascii")
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise ValueError("Expected a valid static PNG chart up to 2400 x 1800") from exc
+
+    def chart_image(self) -> BytesIO:
+        return BytesIO(base64.b64decode(self.chart_png or "", validate=True))
+
+
+class ReportSpec(ChartAttachment):
     """Specification for structured Word (.docx) or Markdown report generation."""
     title: str = Field(..., min_length=1, description="Document title")
     subtitle: str | None = Field(default=None, description="Optional document subtitle")
@@ -38,7 +66,7 @@ class SheetSpec(BaseModel):
     rows: list[list[Any]] = Field(default_factory=list, description="Data rows")
 
 
-class SpreadsheetSpec(BaseModel):
+class SpreadsheetSpec(ChartAttachment):
     """Specification for multi-sheet Excel (.xlsx) workbook generation."""
     sheets: list[SheetSpec] = Field(..., min_length=1, description="Worksheets to create")
     filename: str = Field(default="export.xlsx", description="Target filename")

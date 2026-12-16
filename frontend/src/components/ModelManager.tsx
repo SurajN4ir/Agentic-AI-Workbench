@@ -23,6 +23,18 @@ export const ModelManager: React.FC<ModelManagerProps> = ({ currentUser }) => {
   const [busyRole, setBusyRole] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [status, setStatus] = useState<any>(null)
+  const [unloading, setUnloading] = useState<string | null>(null)
+
+  const loadStatus = useCallback(async () => {
+    try { setStatus(await api.modelStatus()) } catch { /* status is best-effort */ }
+  }, [])
+
+  const handleUnload = async (model: string) => {
+    setUnloading(model); setError(null); setNotice(null)
+    try { await api.unloadModel(model); setNotice(`Unloaded '${model}'.`); await loadStatus() }
+    catch (e) { setError(e instanceof Error ? e.message : 'Unload failed') } finally { setUnloading(null) }
+  }
 
   const loadModels = useCallback(async () => {
     setLoading(true)
@@ -45,7 +57,8 @@ export const ModelManager: React.FC<ModelManagerProps> = ({ currentUser }) => {
 
   useEffect(() => {
     void loadModels()
-  }, [loadModels])
+    void loadStatus()
+  }, [loadModels, loadStatus])
 
   const handleAssign = async (role: string, modelTag: string) => {
     setBusyRole(role)
@@ -107,6 +120,20 @@ export const ModelManager: React.FC<ModelManagerProps> = ({ currentUser }) => {
             {notice}
           </div>
         )}
+
+        {/* Live loaded models + GPU (real Ollama /api/ps probe) */}
+        <section className="rounded-2xl border border-white/10 bg-[#202020] p-4 space-y-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">Loaded in VRAM now ({status?.loaded_models?.length ?? '…'}) — GPU {status?.gpu?.used_mb ?? '—'} / {status?.gpu?.total_mb ?? '—'} MB ({status?.gpu?.source ?? 'probe'})</h3>
+          {status?.loaded_models?.length ? status.loaded_models.map((m: any) => (
+            <div key={m.name} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/5 bg-black/25 px-3 py-2 text-xs">
+              <span className="font-mono text-white">{m.name} <span className="text-neutral-500">VRAM {(m.size_vram_bytes / 1048576).toFixed(0)} MB</span></span>
+              {currentUser.role === 'admin' && (
+                <button disabled={unloading === m.name} onClick={() => void handleUnload(m.name)} className="rounded-lg border border-red-800/60 bg-red-950/40 px-2.5 py-1 text-red-300 hover:bg-red-900/50 disabled:opacity-50">{unloading === m.name ? 'Unloading…' : 'Unload'}</button>
+              )}
+            </div>
+          )) : <p className="text-xs text-neutral-500">No models currently loaded (Ollama loads on demand) or Ollama unreachable.</p>}
+          <p className="text-[11px] text-neutral-500">Single-heavy-model policy: {String(status?.single_heavy_model ?? '—')} · VRAM budget {status?.vram_budget_mb ?? '—'} MB · Active inference: {JSON.stringify(status?.active_inference ?? {})}</p>
+        </section>
 
         {/* Role Assignments */}
         <section className="space-y-3">

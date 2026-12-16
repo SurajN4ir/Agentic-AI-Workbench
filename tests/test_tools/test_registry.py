@@ -17,6 +17,17 @@ from tests.conftest import auth_headers
 
 
 class TestToolRegistry:
+    def test_production_sandbox_disabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.config import get_settings
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "app_env", "production")
+        monkeypatch.setattr(settings, "sandbox_enabled", None)
+        registry = ToolRegistry()
+        assert registry.get_tool("code_sandbox") is None
+        assert registry.get_tool("math_eval") is not None
+        assert "code_sandbox" not in {t["name"] for t in registry.list_tools_for_role("admin")}
+
     @pytest.fixture
     def registry(self) -> ToolRegistry:
         return get_tool_registry()
@@ -140,10 +151,41 @@ class TestToolEndpoints:
         admin_user: User,
     ) -> None:
         """POST /api/v1/tools/sandbox allows admin (fails-closed if docker daemon down, but authorized)."""
-        payload = {"code": "print('allowed')", "session_id": "admin_session"}
+        import uuid
+
+        payload = {"code": "print('allowed')", "session_id": str(uuid.uuid4())}
         r = await client.post("/api/v1/tools/sandbox", json=payload, headers=auth_headers(admin_user))
         # Admin is permitted past the 403 gate; response is 200 with ToolResult
         assert r.status_code == 200
         data = r.json()
         # Even if docker daemon is down, status code is 200 with error reported in body (fail-closed)
         assert "status" in data
+
+
+@pytest.mark.asyncio
+async def test_spreadsheet_rejects_shared_root_and_caller_path(tmp_path, monkeypatch, test_user):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "workspace_dir", str(tmp_path))
+    outer = tmp_path / "readings.csv"
+    outer.write_text("name,value\na,217\n")
+    registry = ToolRegistry()
+    args = {"file_path": "readings.csv", "_resolved_knowledge_path": str(outer)}
+    result = await registry.execute_tool("spreadsheet", args, user=test_user, session_id="owned")
+    assert result.status == ToolStatus.ERROR
+    (tmp_path / "owned").mkdir()
+    (tmp_path / "owned" / "readings.csv").write_text("name,value\nb,418\n")
+    result = await registry.execute_tool("spreadsheet", args, user=test_user, session_id="owned")
+    assert result.status == ToolStatus.SUCCESS
+    assert "418" in str(result.data) and "217" not in str(result.data)
+
+
+@pytest.mark.asyncio
+async def test_directory_without_owner_cannot_be_claimed(tmp_path, monkeypatch, test_user, db_session):
+    from app.config import get_settings
+    from app.sessions.service import ensure_session
+
+    monkeypatch.setattr(get_settings(), "workspace_dir", str(tmp_path))
+    (tmp_path / "existing").mkdir()
+    with pytest.raises(PermissionError):
+        await ensure_session(db_session, "existing", test_user.id)

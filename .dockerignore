@@ -1,0 +1,10 @@
+**
+!app/**/*.py
+!alembic/**/*.py
+!alembic.ini
+!models_config.json
+!requirements.txt
+!scripts/*.py
+!eval/*.py
+!eval/dataset/*.json
+!eval/fixtures/**

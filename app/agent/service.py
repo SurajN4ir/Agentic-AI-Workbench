@@ -5,6 +5,7 @@ High-level Agent Service providing task orchestration, state persistence,
 and real-time Server-Sent Events (SSE) streaming of agent thought traces and tool calls.
 """
 
+import asyncio
 import logging
 import time
 import uuid
@@ -61,7 +62,7 @@ class AgentService:
             db=db,
             session_id=session_id,
             user_id=user.id,
-            is_admin=(user.role == "admin"),
+            is_admin=False,
         )
         if existing is None:
             return []
@@ -110,7 +111,7 @@ class AgentService:
                 session_id=session_id,
                 user_id=user.id,
                 title=request.prompt[:60],
-                is_admin=(user.role == "admin"),
+                is_admin=False,
             )
         history = await self._load_session_history(db, session_id, user)
 
@@ -126,6 +127,7 @@ class AgentService:
         route_decision = {"role": request.role_override} if request.role_override else None
 
         initial_state: WorkbenchState = {
+            "investigation_only": request.investigation_only,
             "session_id": session_id,
             "user_id": str(user.id),
             "user_role": user.role,
@@ -186,7 +188,8 @@ class AgentService:
         val_result = citation_validator.validate(raw_response, tool_results)
         model_validation = val_result
         evidence_fallback_used = False
-        if not val_result.is_valid and final_state.get("status") not in {"failed", "error"}:
+        has_supported_citation = any(d.status.value == "SUPPORTED" for d in val_result.details)
+        if not val_result.is_valid and not has_supported_citation and final_state.get("status") not in {"failed", "error"}:
             table_answer = citation_validator.build_tabular_extreme_answer(request.prompt, tool_results)
             if table_answer:
                 table_validation = citation_validator.validate(table_answer, tool_results)
@@ -242,7 +245,7 @@ class AgentService:
         ]
 
         has_rag_tools = any(t.get("tool") == "rag_search" or t.get("tool_name") == "rag_search" for t in tool_results)
-        citations_verified_flag = val_result.is_valid and (
+        citations_verified_flag = final_state.get("status") not in {"failed", "error"} and val_result.is_valid and (
             len(val_result.verified_citations) > 0 or not has_rag_tools
         )
 
@@ -289,7 +292,7 @@ class AgentService:
                 db=db,
                 session_id=session_id,
                 user_id=user.id,
-                is_admin=(user.role == "admin"),
+                is_admin=False,
                 user_prompt=request.prompt,
                 assistant_response=final_response_text,
                 model_used=final_state.get("model_tag", "llama3.2:latest"),
@@ -344,7 +347,7 @@ class AgentService:
                 session_id=session_id,
                 user_id=user.id,
                 title=request.prompt[:60],
-                is_admin=(user.role == "admin"),
+                is_admin=False,
             )
         history = await self._load_session_history(db, session_id, user)
 
@@ -353,11 +356,17 @@ class AgentService:
             "data": {"status": "starting", "session_id": session_id},
         }
 
+        event_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+        async def _push_stream_event(ev: dict[str, Any]) -> None:
+            await event_queue.put(ev)
+
         builder = AgentGraphBuilder(
             provider=self.provider,
             tool_registry=self.tool_registry,
             task_router=self.task_router,
             db=db,
+            stream_callback=_push_stream_event,
         )
         graph = builder.build()
 
@@ -365,6 +374,7 @@ class AgentService:
         route_decision = {"role": request.role_override} if request.role_override else None
 
         initial_state: WorkbenchState = {
+            "investigation_only": request.investigation_only,
             "session_id": session_id,
             "user_id": str(user.id),
             "user_role": user.role,
@@ -383,147 +393,186 @@ class AgentService:
             "artifacts": [],
         }
 
-        last_thinking_count = 0
-        last_tool_result_count = 0
-        all_tool_results: list[dict[str, Any]] = []
-
         recursion_limit = _recursion_limit(request.max_iterations)
-        async for chunk in graph.astream(
-            initial_state,
-            config={"recursion_limit": recursion_limit},
-            stream_mode="updates",
-        ):
-            for node_name, node_update in chunk.items():
-                if node_name == "route_node":
-                    yield {
-                        "event": "route",
-                        "data": node_update.get("route_decision"),
-                    }
 
-                elif node_name == "reason_node":
-                    # Check for new thinking trace
-                    traces = node_update.get("thinking_trace", [])
-                    if len(traces) > last_thinking_count:
-                        for tr in traces[last_thinking_count:]:
-                            yield {
-                                "event": "thinking",
-                                "data": {"content": tr},
-                            }
-                        last_thinking_count = len(traces)
+        async def _run_graph_stream() -> None:
+            active_model = "unknown"
+            last_thinking_count = 0
+            last_tool_result_count = 0
+            all_tool_results: list[dict[str, Any]] = []
+            all_artifacts: list[dict[str, Any]] = []
+            try:
+                async for chunk in graph.astream(
+                    initial_state,
+                    config={"recursion_limit": recursion_limit},
+                    stream_mode="updates",
+                ):
+                    for node_name, node_update in chunk.items():
+                        active_model = node_update.get("model_tag") or active_model
+                        if node_name == "route_node":
+                            await event_queue.put({
+                                "event": "route",
+                                "data": node_update.get("route_decision"),
+                            })
 
-                    # Check for tool calls
-                    calls = node_update.get("tool_calls", [])
-                    if calls:
-                        for c in calls:
-                            func = c.get("function", {})
-                            yield {
-                                "event": "tool_call",
-                                "data": {
-                                    "id": c.get("id"),
-                                    "name": func.get("name"),
-                                    "arguments": func.get("arguments"),
-                                    "requires_confirmation": False,
-                                },
-                            }
+                        elif node_name == "reason_node":
+                            traces = node_update.get("thinking_trace", [])
+                            if len(traces) > last_thinking_count:
+                                for tr in traces[last_thinking_count:]:
+                                    await event_queue.put({
+                                        "event": "thinking",
+                                        "data": {"content": tr},
+                                    })
+                                last_thinking_count = len(traces)
 
-                elif node_name == "tool_node":
-                    results = node_update.get("tool_results", [])
-                    all_tool_results = results
-                    if len(results) > last_tool_result_count:
-                        for res in results[last_tool_result_count:]:
-                            yield {
-                                "event": "tool_result",
-                                "data": res,
-                            }
-                        last_tool_result_count = len(results)
+                            calls = node_update.get("tool_calls", [])
+                            if calls:
+                                for c in calls:
+                                    func = c.get("function", {})
+                                    await event_queue.put({
+                                        "event": "tool_call",
+                                        "data": {
+                                            "id": c.get("id"),
+                                            "name": func.get("name"),
+                                            "arguments": func.get("arguments"),
+                                            "requires_confirmation": False,
+                                        },
+                                    })
 
-                elif node_name == "synthesize_node":
-                    duration_ms = (time.perf_counter() - start_time) * 1000
-                    raw_res = node_update.get("final_response") or ""
-                    val_res = CitationValidator().validate(raw_res, all_tool_results)
-                    model_validation = val_res
-                    evidence_fallback_used = False
-                    if not val_res.is_valid and node_update.get("status") not in {"failed", "error"}:
-                        validator = CitationValidator()
-                        table_answer = validator.build_tabular_extreme_answer(request.prompt, all_tool_results)
-                        if table_answer:
-                            table_validation = validator.validate(table_answer, all_tool_results)
-                            if table_validation.is_valid:
-                                raw_res = table_answer
-                                val_res = table_validation
-                                evidence_fallback_used = True
-                        excerpt = None if evidence_fallback_used else validator.build_retrieved_excerpt(request.prompt, all_tool_results)
-                        if not evidence_fallback_used and excerpt is None and any(
-                            kw in request.prompt.casefold()
-                            for kw in ("summarize", "summary", "key findings", "overview", "highlights")
-                        ):
-                            excerpt = validator.build_retrieved_excerpt(
-                                request.prompt, all_tool_results, minimum_overlap=0.0
+                        elif node_name == "tool_node":
+                            results = node_update.get("tool_results", [])
+                            all_tool_results = results
+                            if node_update.get("artifacts"):
+                                all_artifacts = node_update["artifacts"]
+                            if len(results) > last_tool_result_count:
+                                for res in results[last_tool_result_count:]:
+                                    await event_queue.put({
+                                        "event": "tool_result",
+                                        "data": res,
+                                    })
+                                last_tool_result_count = len(results)
+
+                        elif node_name == "synthesize_node":
+                            duration_ms = (time.perf_counter() - start_time) * 1000
+                            raw_res = node_update.get("final_response") or ""
+                            val_res = CitationValidator().validate(raw_res, all_tool_results)
+                            model_validation = val_res
+                            evidence_fallback_used = False
+                            has_supported_citation = any(d.status.value == "SUPPORTED" for d in val_res.details)
+                            if not val_res.is_valid and not has_supported_citation and node_update.get("status") not in {"failed", "error"}:
+                                validator = CitationValidator()
+                                table_answer = validator.build_tabular_extreme_answer(request.prompt, all_tool_results)
+                                if table_answer:
+                                    table_validation = validator.validate(table_answer, all_tool_results)
+                                    if table_validation.is_valid:
+                                        raw_res = table_answer
+                                        val_res = table_validation
+                                        evidence_fallback_used = True
+                                excerpt = None if evidence_fallback_used else validator.build_retrieved_excerpt(request.prompt, all_tool_results)
+                                if not evidence_fallback_used and excerpt is None and any(
+                                    kw in request.prompt.casefold()
+                                    for kw in ("summarize", "summary", "key findings", "overview", "highlights")
+                                ):
+                                    excerpt = validator.build_retrieved_excerpt(
+                                        request.prompt, all_tool_results, minimum_overlap=0.0
+                                    )
+                                if excerpt and not evidence_fallback_used:
+                                    excerpt_text, excerpt_source = excerpt
+                                    fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
+                                    fallback_validation = validator.validate(fallback_response, all_tool_results)
+                                    if fallback_validation.is_valid:
+                                        raw_res = fallback_response
+                                        val_res = fallback_validation
+                                        evidence_fallback_used = True
+                            final_text = (
+                                raw_res
+                                if node_update.get("status") in {"failed", "error"}
+                                else val_res.sanitized_response if not val_res.is_valid else raw_res
                             )
-                        if excerpt and not evidence_fallback_used:
-                            excerpt_text, excerpt_source = excerpt
-                            fallback_response = f'Retrieved verbatim excerpt: “{excerpt_text}” [Source: {excerpt_source}]'
-                            fallback_validation = validator.validate(fallback_response, all_tool_results)
-                            if fallback_validation.is_valid:
-                                raw_res = fallback_response
-                                val_res = fallback_validation
-                                evidence_fallback_used = True
-                    final_text = (
-                        raw_res
-                        if node_update.get("status") in {"failed", "error"}
-                        else val_res.sanitized_response if not val_res.is_valid else raw_res
-                    )
-                    stream_details = [
-                        {
-                            "citation_text": d.citation_text,
-                            "source_file": d.source_file,
-                            "page_number": d.page_number,
-                            "associated_sentence": d.associated_sentence,
-                            "status": d.status.value if hasattr(d.status, "value") else str(d.status),
-                            "reason": d.reason,
-                            "extracted_numbers": d.extracted_numbers,
-                            "ground_truth_numbers": d.ground_truth_numbers,
-                            "chunk_id": d.chunk_id,
-                            "document_id": d.document_id,
-                            "section": d.section,
-                            "chunk_content": d.chunk_content,
-                            "similarity": d.similarity,
-                            "dense_similarity": d.dense_similarity,
-                            "dense_rank": d.dense_rank,
-                            "sparse_score": d.sparse_score,
-                            "sparse_rank": d.sparse_rank,
-                            "rrf_score": d.rrf_score,
-                        }
-                        for d in val_res.details
-                        if d.status.value == "SUPPORTED"
-                    ]
-                    if db is not None:
-                        await append_exchange(
-                            db=db,
-                            session_id=session_id,
-                            user_id=user.id,
-                            is_admin=(user.role == "admin"),
-                            user_prompt=request.prompt,
-                            assistant_response=final_text,
-                            model_used=node_update.get("model_tag") or "llama3.2:latest",
-                            duration_ms=round(duration_ms, 2),
-                            tool_results=all_tool_results,
-                            citations=stream_details,
-                            citations_verified=val_res.is_valid,
-                            artifacts=node_update.get("artifacts", []),
-                        )
-                    yield {
-                        "event": "done",
-                        "data": {
-                            "response": final_text,
-                            "status": node_update.get("status"),
-                            "model_used": node_update.get("model_tag") or "llama3.2:latest",
-                            "duration_ms": round(duration_ms, 2),
-                            "citations_verified": val_res.is_valid,
-                            "verified_citations": val_res.verified_citations,
-                            "ungrounded_citations": val_res.ungrounded_citations,
-                            "citation_details": stream_details,
-                            "evidence_fallback_used": evidence_fallback_used,
-                            "rejected_model_response_flags": model_validation.audit_flags if evidence_fallback_used else [],
-                        },
-                    }
+                            stream_details = [
+                                {
+                                    "citation_text": d.citation_text,
+                                    "source_file": d.source_file,
+                                    "page_number": d.page_number,
+                                    "associated_sentence": d.associated_sentence,
+                                    "status": d.status.value if hasattr(d.status, "value") else str(d.status),
+                                    "reason": d.reason,
+                                    "extracted_numbers": d.extracted_numbers,
+                                    "ground_truth_numbers": d.ground_truth_numbers,
+                                    "chunk_id": d.chunk_id,
+                                    "document_id": d.document_id,
+                                    "section": d.section,
+                                    "chunk_content": d.chunk_content,
+                                    "similarity": d.similarity,
+                                    "dense_similarity": d.dense_similarity,
+                                    "dense_rank": d.dense_rank,
+                                    "sparse_score": d.sparse_score,
+                                    "sparse_rank": d.sparse_rank,
+                                    "rrf_score": d.rrf_score,
+                                }
+                                for d in val_res.details
+                                if d.status.value == "SUPPORTED"
+                            ]
+                            used_search = any(
+                                (t.get("tool_name") or t.get("tool")) == "rag_search" for t in all_tool_results
+                            )
+                            verified = (
+                                node_update.get("status") not in {"failed", "error"}
+                                and val_res.is_valid and (bool(stream_details) or not used_search)
+                            )
+                            if db is not None:
+                                await append_exchange(
+                                    db=db,
+                                    session_id=session_id,
+                                    user_id=user.id,
+                                    is_admin=False,
+                                    user_prompt=request.prompt,
+                                    assistant_response=final_text,
+                                    model_used=active_model,
+                                    duration_ms=round(duration_ms, 2),
+                                    tool_results=all_tool_results,
+                                    citations=stream_details,
+                                    citations_verified=verified,
+                                    artifacts=all_artifacts or node_update.get("artifacts", []),
+                                )
+                            await event_queue.put({
+                                "event": "done",
+                                "data": {
+                                    "response": final_text,
+                                    "status": node_update.get("status"),
+                                    "model_used": active_model,
+                                    "duration_ms": round(duration_ms, 2),
+                                    "citations_verified": verified,
+                                    "verified_citations": val_res.verified_citations,
+                                    "ungrounded_citations": val_res.ungrounded_citations,
+                                    "citation_details": stream_details,
+                                    "evidence_fallback_used": evidence_fallback_used,
+                                    "rejected_model_response_flags": model_validation.audit_flags if evidence_fallback_used else [],
+                                },
+                            })
+            except asyncio.CancelledError:
+                logger.info("Agent stream cancelled for session %s", session_id)
+                raise
+            except Exception as exc:
+                await event_queue.put({"event": "_error", "error": exc})
+            finally:
+                await event_queue.put(None)
+
+        producer = asyncio.create_task(_run_graph_stream())
+        try:
+            while True:
+                item = await event_queue.get()
+                if item is None:
+                    break
+                if item.get("event") == "_error":
+                    raise item["error"]
+                yield item
+        finally:
+            if not producer.done():
+                producer.cancel()
+                try:
+                    await producer
+                except asyncio.CancelledError:
+                    logger.debug("Cancelled agent producer task for session %s", session_id)
+                except Exception as exc:
+                    logger.debug("Agent producer task cleanup exception: %s", exc)

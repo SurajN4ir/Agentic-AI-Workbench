@@ -92,6 +92,12 @@ class KnowledgeDocument(Base):
         nullable=True,
         index=True,
     )
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql"),
+        sa.ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True),
         nullable=False,
@@ -152,3 +158,32 @@ class DocumentChunk(Base):
         "KnowledgeDocument",
         back_populates="chunks",
     )
+
+
+class VisionInspection(Base):
+    """Persisted vision-inspection run (image metadata + OCR + VLM findings).
+    Ownership-scoped like documents; enables inspection history."""
+
+    __tablename__ = "vision_inspections"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        sa.Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql"),
+        primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql"), nullable=True, index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid().with_variant(PG_UUID(as_uuid=True), "postgresql"),
+        sa.ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True, index=True)
+    filename: Mapped[str] = mapped_column(sa.String(255), nullable=False)
+    width: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    height: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    prompt: Mapped[str] = mapped_column(sa.Text, nullable=False, default="")
+    ocr_text: Mapped[str] = mapped_column(sa.Text, nullable=False, default="")
+    ocr_engine: Mapped[str] = mapped_column(sa.String(64), nullable=False, default="")
+    vision_model: Mapped[str] = mapped_column(sa.String(128), nullable=False, default="")
+    vision_status: Mapped[str] = mapped_column(sa.String(255), nullable=False, default="")
+    vision_analysis: Mapped[str] = mapped_column(sa.Text, nullable=False, default="")
+    latency_ms: Mapped[float] = mapped_column(sa.Float, nullable=False, default=0.0)
+    verified_by_human: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True)

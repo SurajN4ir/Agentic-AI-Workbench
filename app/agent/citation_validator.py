@@ -910,11 +910,16 @@ class CitationValidator:
                         "no documents were retrieved", "here is", "based on",
                         "according to", "following information", "details below",
                         "retrieved from", "found in the", "as follows", "summary of", "findings:",
+                        "please let me know", "let me know", "feel free", "hope this helps",
+                        "if you have any", "would you like", "can i help", "do you need",
                     )
                 ):
                     continue
+                sent_nums = self.extract_numbers(sentence)
+                if math_eval_numbers and sent_nums and (sent_nums & math_eval_numbers):
+                    continue
                 claim_tokens = self._claim_tokens(sentence)
-                if len(claim_tokens) >= 3 or self.extract_numbers(sentence):
+                if len(claim_tokens) >= 3 or sent_nums:
                     audit_flags.append("UNCITED_RAG_CLAIM: a substantive answer sentence has no source citation")
 
         is_valid = not ungrounded and not any(
@@ -966,7 +971,7 @@ class CitationValidator:
             sanitized_response = (
                 safe_text
                 + "\n\n> [!CAUTION]\n"
-                + "> **Ungrounded Citation & Evidence Warning**: unsupported claims and unverified references were omitted. "
+                + "> **Ungrounded Citation & Evidence Warning**: unsupported claims and unverified references were omitted.\n"
                 + "> Remaining statements passed source, page, quote, numeric, and lexical checks only; this is not semantic entailment proof."
             )
 

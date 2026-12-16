@@ -155,6 +155,8 @@ async def test_session_and_artifact_isolation_and_persistence(
     db_session: AsyncSession,
     test_user: User,
     second_user: User,
+    tmp_path,
+    monkeypatch,
 ):
     """Sessions persist across requests and fail closed for other users."""
     sid = f"sess_{uuid.uuid4().hex[:8]}"
@@ -196,6 +198,24 @@ async def test_session_and_artifact_isolation_and_persistence(
     assert msgs[1]["citations_verified"] is True
     assert msgs[1]["artifacts"][0]["filename"] == "turbine_report.docx"
 
+    url = f"/api/v1/sessions/{sid}"
+    assert (await client.patch(url, json={"title": "Research"}, headers=headers_a)).status_code == 200
+    assert (await client.patch(url, json={"title": "Other"}, headers=headers_b)).status_code == 403
+    assert (await client.patch(url, json={"title": " "}, headers=headers_a)).status_code == 422
+    assert (await client.get(url, headers=headers_a)).json()["session"]["title"] == "Research"
+
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "workspace_dir", str(tmp_path))
+    (tmp_path / sid).mkdir()
+    (tmp_path / sid / "result.txt").write_text("Synthetic")
+    assert (await client.get("/api/v1/artifacts", headers=headers_a)).json()[0]["filename"] == "result.txt"
+    assert not (await client.get("/api/v1/artifacts", headers=headers_b)).json()
+    for invalid in (sid, "uploads", "../other"):
+        res = await client.post("/api/v1/tools/execute", headers=headers_b,
+                                json={"name": "math_eval", "session_id": invalid, "input": {"expression": "2+2"}})
+        assert res.status_code == 403
+
     # User B cannot list, read, delete session, download artifacts, or run agent in User A's session
     list_b = await client.get("/api/v1/sessions", headers=headers_b)
     assert list_b.status_code == 200
@@ -212,6 +232,9 @@ async def test_session_and_artifact_isolation_and_persistence(
             headers=headers_b,
         )
     ).status_code == 403
+    assert (await client.delete(url, headers=headers_a)).status_code == 204
+    assert not (await client.get(url, headers=headers_a)).json()["messages"]
+    assert (await client.get("/api/v1/artifacts", headers=headers_a)).json()[0]["filename"] == "result.txt"
 
 
 @pytest.mark.asyncio
@@ -339,4 +362,71 @@ async def test_negative_security_boundaries_audit_and_approvals(
     # 4. Path traversal on artifact download is blocked
     trav = await client.get(f"/api/v1/artifacts/{sid}/..%2F..%2Fsovereign_workbench.db", headers=headers_a)
     assert trav.status_code in (400, 403, 404)
+
+
+@pytest.mark.asyncio
+async def test_session_chart_state_persistence_and_isolation(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    test_user: User,
+    second_user: User,
+    tmp_path,
+):
+    """Verifies per-session chart state + authorized document profiling persist and enforce ownership."""
+    csv_file = tmp_path / "pump_telemetry.csv"
+    csv_file.write_text("timestamp,bearing_temperature_C\n10:00,57.2\n11:00,79.4\n", encoding="utf-8")
+
+    doc_id = uuid.uuid4()
+    doc = KnowledgeDocument(
+        id=doc_id,
+        filename="pump_telemetry.csv",
+        file_type="csv",
+        file_size_bytes=csv_file.stat().st_size,
+        collection_id="default",
+        status="indexed",
+        source_path=str(csv_file),
+        file_hash=uuid.uuid4().hex,
+        total_chunks=1,
+        user_id=test_user.id,
+    )
+    db_session.add(doc)
+    sid = f"sess_chart_{uuid.uuid4().hex[:8]}"
+    await ensure_session(db_session, session_id=sid, user_id=test_user.id, title="Chart Session")
+    await db_session.commit()
+
+    headers_a = auth_headers(test_user)
+    headers_b = auth_headers(second_user)
+
+    # 1. Owner saves chart state referencing their own CSV document
+    chart_payload = {
+        "document_id": str(doc_id),
+        "filename": "pump_telemetry.csv",
+        "view": {"kind": "Bar", "metric": "bearing_temperature_C", "start": 0, "size": 30, "threshold": 90},
+    }
+    save_resp = await client.patch(f"/api/v1/sessions/{sid}/chart-state", json=chart_payload, headers=headers_a)
+    assert save_resp.status_code == 200
+    assert save_resp.json()["chart_state"]["view"]["kind"] == "Bar"
+
+    # 2. Reloading session returns saved chart state
+    detail_resp = await client.get(f"/api/v1/sessions/{sid}", headers=headers_a)
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["session"]["chart_state"]["document_id"] == str(doc_id)
+
+    # 3. Authorized document profiling succeeds for owner, 403 for User B
+    prof_a = await client.post(f"/api/v1/analytics/profile-document/{doc_id}", headers=headers_a)
+    assert prof_a.status_code == 200
+    assert prof_a.json()["filename"] == "pump_telemetry.csv"
+    assert prof_a.json()["rows"] == 2
+
+    prof_b = await client.post(f"/api/v1/analytics/profile-document/{doc_id}", headers=headers_b)
+    assert prof_b.status_code == 403
+
+    # 4. User B cannot bind User A's document_id to User B's session
+    sid_b = f"sess_chart_b_{uuid.uuid4().hex[:8]}"
+    cross_bind = await client.patch(
+        f"/api/v1/sessions/{sid_b}/chart-state",
+        json=chart_payload,
+        headers=headers_b,
+    )
+    assert cross_bind.status_code == 403
 

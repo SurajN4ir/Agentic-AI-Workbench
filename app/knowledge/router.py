@@ -773,7 +773,7 @@ async def list_document_chunks(
             char_count=len(c.content),
             content_preview=c.content[:200] + ("..." if len(c.content) > 200 else ""),
             metadata=c.metadata_json or {},
-            embedding_dim=len(c.embedding) if c.embedding else 0,
+            embedding_dim=len(c.embedding) if c.embedding is not None else 0,
             created_at=c.created_at,
         )
         for c in chunks
@@ -814,7 +814,7 @@ async def get_chunk_detail(
         page_number=chunk.page_number,
         content=chunk.content,
         metadata=chunk.metadata_json or {},
-        embedding_dim=len(chunk.embedding) if chunk.embedding else 0,
+        embedding_dim=len(chunk.embedding) if chunk.embedding is not None else 0,
         created_at=chunk.created_at,
     )
 
@@ -950,6 +950,7 @@ async def vision_inspect_image(
     file: UploadFile = File(...),
     prompt: str = Form("Inspect this industrial equipment image for gauge readings, serial tags, physical wear, or safety anomalies."),
     current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Runs local OCR extraction + local Ollama vision inspection on an uploaded image."""
     import asyncio
@@ -993,6 +994,14 @@ async def vision_inspect_image(
 
     vision_model = get_compatible_model_for_role("vision", requires_vision=True)
     ollama_url = get_settings().ollama_base_url.rstrip("/")
+
+    # VRAM coordination: evict idle heavy models before vision inference.
+    try:
+        from app.models.lifecycle import get_model_lifecycle_manager
+
+        await get_model_lifecycle_manager().prepare_for_model(vision_model, ollama_url)
+    except Exception as exc:
+        logger.debug("VRAM prepare_for_model skipped: %s", exc)  # best-effort; inference below reports real failures
     vision_analysis = ""
     vision_status = "ok"
 
@@ -1018,7 +1027,7 @@ async def vision_inspect_image(
         vision_status = f"unavailable: {exc}"
 
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-    return {
+    result = {
         "filename": filename,
         "width": width,
         "height": height,
@@ -1030,3 +1039,79 @@ async def vision_inspect_image(
         "vision_analysis": vision_analysis,
         "latency_ms": latency_ms,
     }
+    # Persist to inspection history (owner-scoped). Failure to persist must not hide the result.
+    try:
+        from app.knowledge.models import VisionInspection
+
+        row = VisionInspection(
+            user_id=current_user.id, filename=filename, width=width, height=height,
+            prompt=prompt, ocr_text=ocr_res.text or "", ocr_engine=ocr_res.engine or "",
+            vision_model=vision_model, vision_status=vision_status,
+            vision_analysis=vision_analysis, latency_ms=float(latency_ms))
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+        result["inspection_id"] = str(row.id)
+    except Exception:
+        result["inspection_id"] = None
+    return result
+
+
+@router.get("/vision-inspections", summary="List persisted vision inspection history (owner-scoped)")
+async def list_vision_inspections(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    from sqlalchemy import desc
+    from sqlalchemy import select as _select
+
+    from app.knowledge.models import VisionInspection
+
+    stmt = _select(VisionInspection).order_by(desc(VisionInspection.created_at)).limit(50)
+    if current_user.role != "admin":
+        from sqlalchemy import or_ as _or
+
+        from app.tenancy.service import my_workspace_ids
+
+        ws_ids = await my_workspace_ids(db, current_user)
+        clauses = [VisionInspection.user_id == current_user.id]
+        if ws_ids:
+            clauses.append(VisionInspection.workspace_id.in_(ws_ids))
+        stmt = stmt.where(_or(*clauses))
+    rows = (await db.execute(stmt)).scalars().all()
+    return [{
+        "inspection_id": str(r.id), "filename": r.filename, "width": r.width, "height": r.height,
+        "ocr_engine": r.ocr_engine, "vision_model": r.vision_model, "vision_status": r.vision_status,
+        "vision_analysis": r.vision_analysis, "ocr_text": r.ocr_text,
+        "latency_ms": r.latency_ms, "verified_by_human": r.verified_by_human,
+        "created_at": r.created_at.isoformat(),
+    } for r in rows]
+
+
+class VisionVerifyRequest(BaseModel):
+    verified: bool
+
+
+@router.patch("/vision-inspections/{inspection_id}/verify", summary="Human-verify (or un-verify) a vision inspection")
+async def verify_vision_inspection(
+    inspection_id: str,
+    payload: VisionVerifyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Human verification workflow: an engineer confirms VLM/OCR findings were reviewed."""
+    from app.knowledge.models import VisionInspection
+    from app.tenancy.service import can_access
+
+    try:
+        iid = uuid.UUID(inspection_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid inspection ID") from exc
+    row = (await db.execute(select(VisionInspection).where(VisionInspection.id == iid))).scalar_one_or_none()
+    if row is None or not await can_access(db, current_user, row.user_id, row.workspace_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inspection not found")
+    row.verified_by_human = payload.verified
+    await db.commit()
+    await db.refresh(row)
+    return {"inspection_id": str(row.id), "verified_by_human": row.verified_by_human,
+            "verified_by": current_user.username}

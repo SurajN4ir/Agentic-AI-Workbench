@@ -19,15 +19,16 @@ class ApiClient {
   private token: string | null = null
 
   constructor() {
-    this.token = localStorage.getItem('sovereign_access_token')
+    this.token = sessionStorage.getItem('sovereign_access_token')
   }
 
   setToken(token: string | null): void {
     this.token = token
     if (token) {
-      localStorage.setItem('sovereign_access_token', token)
+      sessionStorage.setItem('sovereign_access_token', token)
     } else {
-      localStorage.removeItem('sovereign_access_token')
+      sessionStorage.removeItem('sovereign_access_token')
+      sessionStorage.removeItem('sovereign_refresh_token')
     }
   }
 
@@ -94,6 +95,7 @@ class ApiClient {
     const data: TokenResponse = await res.json()
     if (data.access_token) {
       this.setToken(data.access_token)
+      sessionStorage.setItem("sovereign_refresh_token", data.refresh_token)
     }
     return data
   }
@@ -109,7 +111,15 @@ class ApiClient {
   }
 
   async logout(): Promise<void> {
+    const refresh = sessionStorage.getItem('sovereign_refresh_token')
+    const headers = this.getHeaders()
     this.setToken(null)
+    if (refresh) {
+      await fetch('/api/v1/auth/logout', {
+        method: 'POST', headers, body: JSON.stringify({ refresh_token: refresh }),
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined)
+    }
   }
 
   // --- Agent Execution ---
@@ -141,8 +151,10 @@ class ApiClient {
     onEvent: (event: string, data: any) => void,
     roleOverride?: string,
     sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     const res = await fetch('/api/v1/agent/stream', {
+      signal,
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify({
@@ -160,6 +172,8 @@ class ApiClient {
     const decoder = new TextDecoder()
     let buffer = ''
     let streamCompleted = false
+    // The event header and payload may arrive in separate network reads.
+    let currentEvent = 'message'
 
     while (!streamCompleted) {
       const { done, value } = await reader.read()
@@ -169,26 +183,23 @@ class ApiClient {
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
 
-      let currentEvent = 'message'
       for (const line of lines) {
         if (line.startsWith('event: ')) {
           currentEvent = line.slice(7).trim()
         } else if (line.startsWith('data: ')) {
           const rawData = line.slice(6).trim()
-          try {
-            const parsed = JSON.parse(rawData)
-            onEvent(currentEvent, parsed)
-            if (currentEvent === 'error') {
-              throw new Error(parsed?.error || 'The agent stream reported an error')
-            }
-            if (currentEvent === 'done') {
-              streamCompleted = true
-              break
-            }
-          } catch {
-            if (currentEvent === 'error') throw new Error(rawData || 'The agent stream reported an error')
-            onEvent(currentEvent, rawData)
+          let parsed
+          try { parsed = JSON.parse(rawData) } catch {
+            throw new Error('Invalid response from the agent stream')
           }
+          if (currentEvent === 'error') throw new Error(parsed?.error || parsed?.detail || 'The agent stream reported an error')
+          if (currentEvent === 'done' && !parsed?.response?.trim()) throw new Error('The agent returned no answer')
+          onEvent(currentEvent, parsed)
+          if (currentEvent === 'done') {
+            streamCompleted = true
+            break
+          }
+          currentEvent = 'message'
         }
       }
       if (streamCompleted) {
@@ -197,6 +208,14 @@ class ApiClient {
       }
     }
     if (!streamCompleted) throw new Error('The agent stream closed before returning a final result')
+  }
+
+  async cancelAgentTask(sessionId: string): Promise<void> {
+    await fetch('/api/v1/agent/cancel', {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ session_id: sessionId }),
+    }).catch(() => undefined)
   }
 
   // --- Knowledge & RAG ---
@@ -401,6 +420,12 @@ class ApiClient {
   }
 
   // --- Artifacts ---
+  async myDeliverables(): Promise<ArtifactInfo[]> {
+    const res = await fetch('/api/v1/artifacts', {headers: this.getHeaders()})
+    if (!res.ok) throw new Error('Unable to load your files.')
+    return res.json()
+  }
+
   async listArtifacts(sessionId: string): Promise<ArtifactInfo[]> {
     const res = await fetch(`/api/v1/artifacts/${encodeURIComponent(sessionId)}`, {
       headers: this.getHeaders(),
@@ -421,13 +446,25 @@ class ApiClient {
     return res.blob()
   }
 
+  async deleteArtifact(sessionId: string, filename: string): Promise<void> {
+    const encodedPath = filename.split('/').map(encodeURIComponent).join('/')
+    const res = await fetch(`/api/v1/artifacts/${encodeURIComponent(sessionId)}/${encodedPath}`, {
+      method: 'DELETE',
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Delete failed' }))
+      throw new Error(err.detail || 'Delete failed')
+    }
+  }
+
   async generateArtifact(payload: {
     format: 'docx' | 'xlsx' | 'pptx' | 'pdf'
     session_id: string
     filename: string
-    report_spec?: { title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
-    presentation_spec?: { title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
-    spreadsheet_spec?: { filename: string; sheets: Array<{ name: string; headers: string[]; rows: string[][] }> }
+    report_spec?: { chart_png?: string; title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    presentation_spec?: { chart_png?: string; title: string; filename?: string; sections: Array<{ heading?: string; body: string }> }
+    spreadsheet_spec?: { chart_png?: string; filename: string; sheets: Array<{ name: string; headers: string[]; rows: string[][] }> }
   }): Promise<ArtifactInfo> {
     const res = await fetch('/api/v1/artifacts/generate', {
       method: 'POST',
@@ -507,6 +544,7 @@ class ApiClient {
     id: string
     user_id: string
     title: string
+    chart_state?: { document_id?: string | null; filename?: string | null; view?: any } | null
     created_at: string
     updated_at: string
   }>> {
@@ -518,7 +556,14 @@ class ApiClient {
   }
 
   async getSessionDetail(sessionId: string): Promise<{
-    session: { id: string; user_id: string; title: string; created_at: string; updated_at: string }
+    session: {
+      id: string
+      user_id: string
+      title: string
+      chart_state?: { document_id?: string | null; filename?: string | null; view?: any } | null
+      created_at: string
+      updated_at: string
+    }
     messages: Array<{
       id: string
       role: 'user' | 'assistant'
@@ -540,6 +585,25 @@ class ApiClient {
       const err = await res.json().catch(() => ({ detail: 'Failed to load session' }))
       throw new Error(err.detail || 'Failed to load session')
     }
+    return res.json()
+  }
+
+  async listIngestionJobs(limit: number = 20): Promise<Array<{
+    id: string
+    document_id: string | null
+    filename: string
+    collection_id: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+    created_at: string
+    updated_at: string
+  }>> {
+    const res = await fetch(`/api/v1/knowledge/jobs?limit=${limit}`, {
+      headers: this.getHeaders(),
+    })
+    if (!res.ok) return []
     return res.json()
   }
 
@@ -604,12 +668,32 @@ class ApiClient {
     return data
   }
 
+  async renameSession(id:string,title:string) {
+    const response = await fetch('/api/v1/sessions/'+encodeURIComponent(id), {
+      method:'PATCH', headers:this.getHeaders(), body:JSON.stringify({title})
+    })
+    if (!response.ok) throw new Error('Could not rename the saved conversation.')
+    return (await response.json()).title as string
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       headers: this.getHeaders(),
     })
     if (!res.ok) throw new Error('Failed to delete session')
+  }
+
+  async updateSessionChartState(
+    sessionId: string,
+    payload: { document_id: string | null; filename: string | null; view: any | null },
+  ): Promise<void> {
+    const res = await fetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/chart-state`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    })
+    if (!res.ok) throw new Error('Failed to save chart state')
   }
 
   // --- Human Approvals ---
@@ -682,6 +766,186 @@ class ApiClient {
     })
     const data = await res.json().catch(() => ({ detail: 'Failed to record decision' }))
     if (!res.ok) throw new Error(data.detail || 'Failed to record decision')
+    return data
+  }
+  // --- ADAMN modules ---
+  async verify2fa(tempToken: string, totpCode: string): Promise<TokenResponse> {
+    const res = await fetch('/api/v1/auth/2fa/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ temp_token: tempToken, totp_code: totpCode }),
+    })
+    const data = await res.json().catch(() => ({ detail: '2FA verification failed' }))
+    if (!res.ok) throw new Error(data.detail || '2FA verification failed')
+    if (data.access_token) {
+      this.setToken(data.access_token)
+      sessionStorage.setItem("sovereign_refresh_token", data.refresh_token)
+    }
+    return data
+  }
+
+  async dashboardSummary(): Promise<any> {
+    const res = await fetch('/api/v1/dashboard/summary', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Dashboard summary failed')
+    return res.json()
+  }
+
+  async profileDataset(file: File): Promise<any> {
+    const formData = new FormData()
+    formData.append('file', file)
+    const headers: Record<string, string> = {}
+    if (this.token) headers['Authorization'] = `Bearer ${this.token}`
+    const res = await fetch('/api/v1/analytics/profile', { method: 'POST', headers, body: formData })
+    const data = await res.json().catch(() => ({ detail: 'Dataset profiling failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Dataset profiling failed')
+    return data
+  }
+
+  async profileKnowledgeDocument(docId: string): Promise<any> {
+    const res = await fetch(`/api/v1/analytics/profile-document/${encodeURIComponent(docId)}`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Dataset profiling failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Dataset profiling failed')
+    return data
+  }
+
+  async seedDemoAssets(): Promise<any> {
+    const res = await fetch('/api/v1/assets/seed-demo', { method: 'POST', headers: this.getHeaders() })
+    const data = await res.json().catch(() => ({ detail: 'Seed failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Seed failed')
+    return data
+  }
+
+  async assetRisk(assetId: string): Promise<any> {
+    const res = await fetch(`/api/v1/assets/${assetId}/risk`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Risk assessment failed')
+    return res.json()
+  }
+
+  async createInvestigation(payload: any): Promise<any> {
+    const res = await fetch('/api/v1/investigations', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Save investigation failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Save investigation failed')
+    return data
+  }
+
+  async listInvestigations(): Promise<any[]> {
+    const res = await fetch('/api/v1/investigations', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async exportInvestigationMd(invId: string): Promise<Blob> {
+    const res = await fetch(`/api/v1/investigations/${invId}/export.md`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Export failed')
+    return res.blob()
+  }
+
+  async exportInvestigation(invId: string, fmt: 'docx' | 'pdf'): Promise<Blob> {
+    const res = await fetch(`/api/v1/investigations/${invId}/export.${fmt}`, { headers: this.getHeaders() })
+    if (!res.ok) throw new Error(`Export (${fmt}) failed`)
+    return res.blob()
+  }
+
+  async verifyVisionInspection(inspectionId: string, verified: boolean): Promise<any> {
+    const res = await fetch(`/api/v1/knowledge/vision-inspections/${inspectionId}/verify`, {
+      method: 'PATCH', headers: this.getHeaders(), body: JSON.stringify({ verified }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Verification update failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Verification update failed')
+    return data
+  }
+
+  async listWorkspaces(): Promise<any[]> {
+    const res = await fetch('/api/v1/workspaces', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async createWorkspace(name: string): Promise<any> {
+    const res = await fetch('/api/v1/workspaces', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ name }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Create workspace failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Create workspace failed')
+    return data
+  }
+
+  async addWorkspaceMember(workspaceId: string, userId: string, role: string = 'member'): Promise<any> {
+    const res = await fetch(`/api/v1/workspaces/${workspaceId}/members`, {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ user_id: userId, role }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Add member failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Add member failed')
+    return data
+  }
+
+  async totpSetup(): Promise<{ provisioning_uri: string; qr_code_base64: string }> {
+    const res = await fetch('/api/v1/auth/2fa/setup', { headers: this.getHeaders() })
+    const data = await res.json().catch(() => ({ detail: '2FA setup failed' }))
+    if (!res.ok) throw new Error(data.detail || '2FA setup failed')
+    return data
+  }
+
+  async totpEnable(code: string): Promise<void> {
+    const res = await fetch('/api/v1/auth/2fa/enable', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ totp_code: code }),
+    })
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || '2FA enable failed') }
+  }
+
+  async totpDisable(code: string): Promise<void> {
+    const res = await fetch('/api/v1/auth/2fa/disable', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ totp_code: code }),
+    })
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || '2FA disable failed') }
+  }
+
+  async listVisionInspections(): Promise<any[]> {
+    const res = await fetch('/api/v1/knowledge/vision-inspections', { headers: this.getHeaders() })
+    if (!res.ok) return []
+    return res.json()
+  }
+
+  async modelStatus(): Promise<any> {
+    const res = await fetch('/api/v1/models/status', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Model status failed')
+    return res.json()
+  }
+
+  async unloadModel(model: string): Promise<any> {
+    const res = await fetch('/api/v1/models/unload', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify({ model }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Unload failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Unload failed')
+    return data
+  }
+
+  async listUsers(): Promise<User[]> {
+    const res = await fetch('/api/v1/auth/users', { headers: this.getHeaders() })
+    if (!res.ok) throw new Error('Failed to list users (admin only)')
+    return res.json()
+  }
+
+  async createUser(payload: { username: string; name: string; password: string; role: string; email?: string }): Promise<User> {
+    const res = await fetch('/api/v1/auth/users', {
+      method: 'POST', headers: this.getHeaders(), body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Create user failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Create user failed')
+    return data
+  }
+
+  async setUserActive(userId: string, isActive: boolean): Promise<User> {
+    const res = await fetch(`/api/v1/auth/users/${userId}/active`, {
+      method: 'PATCH', headers: this.getHeaders(), body: JSON.stringify({ is_active: isActive }),
+    })
+    const data = await res.json().catch(() => ({ detail: 'Update user failed' }))
+    if (!res.ok) throw new Error(data.detail || 'Update user failed')
     return data
   }
 }

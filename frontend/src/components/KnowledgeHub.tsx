@@ -32,6 +32,8 @@ import {
   Eye,
   FileCode,
   FileSpreadsheet,
+  Pencil,
+  Clock,
 } from 'lucide-react'
 
 interface KnowledgeHubProps {
@@ -76,6 +78,21 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
   const [collActionLoading, setCollActionLoading] = useState(false)
 
   const [collToDelete, setCollToDelete] = useState<CollectionSummary | null>(null)
+  const [collToEdit, setCollToEdit] = useState<CollectionSummary | null>(null)
+  const [editCollName, setEditCollName] = useState('')
+  const [editCollDesc, setEditCollDesc] = useState('')
+  const [ingestionJobs, setIngestionJobs] = useState<Array<{
+    id: string
+    document_id: string | null
+    filename: string
+    collection_id: string
+    status: string
+    progress_pct: number
+    stage: string
+    error_message: string | null
+    created_at: string
+    updated_at: string
+  }>>([])
   const [deleteMode, setDeleteMode] = useState<'reassign' | 'cascade'>('reassign')
   const [reassignTarget, setReassignTarget] = useState('default')
 
@@ -110,12 +127,14 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
     setLoading(true)
     setError(null)
     try {
-      const [colls, docs] = await Promise.all([
+      const [colls, docs, jobs] = await Promise.all([
         api.listCollections(),
         api.listKnowledgeDocuments(selectedCollection === 'all' ? undefined : selectedCollection),
+        api.listIngestionJobs(15).catch(() => []),
       ])
       setCollections(colls)
       setDocuments(docs)
+      setIngestionJobs(jobs)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -193,6 +212,36 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setCollActionLoading(false)
+    }
+  }
+
+  // Handle Update Collection
+  const handleUpdateCollection = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!collToEdit || !editCollName.trim()) return
+    setCollActionLoading(true)
+    setError(null)
+    try {
+      await api.updateCollection(collToEdit.name, editCollName.trim(), editCollDesc.trim())
+      notifySuccess(`Updated collection "${editCollName.trim()}".`)
+      setCollToEdit(null)
+      loadData()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCollActionLoading(false)
+    }
+  }
+
+  // Handle Retry Failed Ingestion Job
+  const handleRetryJob = async (jobId: string) => {
+    setError(null)
+    try {
+      await api.retryIngestionJob(jobId)
+      notifySuccess('Re-queued failed ingestion job.')
+      loadData()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -390,45 +439,26 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
   }
 
   return (
-    <div className="flex-1 flex flex-col bg-neutral-950 overflow-hidden font-sans">
-      {/* Top Knowledge Hub Bar */}
-      <div className="border-b border-neutral-800 bg-neutral-900/60 px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="hub flex-1 min-h-0 overflow-y-auto font-sans">
+      <div className="hub-heading">
         <div>
-          <div className="flex items-center gap-2">
-            <Database className="h-5 w-5 text-emerald-400" />
-            <h2 className="text-base font-semibold text-white tracking-tight">
-              Knowledge Hub &amp; Chunk Inspector
-            </h2>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">
-              pgvector 768-D
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-950 text-blue-400 border border-blue-800">
-              RRF Hybrid
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 border border-neutral-700">
-              {isAdmin ? 'ADMIN ACCESS' : 'USER ACCESS'}
-            </span>
-          </div>
-          <p className="text-xs text-neutral-400 mt-0.5">
-            Cryptographic deduplication, layout-aware parsing, chunk inspection, and verified citation provenance.
-          </p>
+          <h2 className="text-2xl font-semibold">Knowledge Hub</h2>
+          <p className="mt-1 text-sm text-neutral-400">{isAdmin ? 'Manage all indexed documents and collections.' : 'Search your documents and inspect the source text.'}</p>
         </div>
-
-        {/* Global Hub Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="hub-actions">
           <button
             onClick={() => setShowCreateCollModal(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-800 border border-neutral-700 text-xs text-neutral-200 hover:text-white hover:bg-neutral-700 transition-colors"
           >
             <FolderPlus className="h-3.5 w-3.5 text-blue-400" />
-            New Collection
+            New collection
           </button>
           <button
             onClick={() => setShowUploadModal(true)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-xs font-medium text-white hover:bg-emerald-500 transition-colors shadow-sm"
           >
             <Upload className="h-3.5 w-3.5" />
-            Ingest Document
+            Upload document
           </button>
           <button
             onClick={loadData}
@@ -474,7 +504,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
       </div>
 
       {/* View Selector Tabs */}
-      <div className="flex items-center px-6 border-b border-neutral-800 bg-neutral-900/30 gap-6">
+      <div className="hub-tabs">
         <button
           onClick={() => setActiveView('documents')}
           className={`py-3 text-xs font-medium border-b-2 flex items-center gap-2 transition-colors ${
@@ -484,7 +514,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
           }`}
         >
           <FileText className="h-3.5 w-3.5" />
-          Documents &amp; Chunks ({documents.length})
+          Documents ({documents.length})
         </button>
         <button
           onClick={() => setActiveView('collections')}
@@ -495,7 +525,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
           }`}
         >
           <Folder className="h-3.5 w-3.5" />
-          Collections Directory ({collections.length})
+          Collections ({collections.length})
         </button>
         <button
           onClick={() => setActiveView('retrieval')}
@@ -506,7 +536,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
           }`}
         >
           <Search className="h-3.5 w-3.5" />
-          Hybrid Retrieval &amp; Ranking Tester
+          Search evidence
         </button>
       </div>
 
@@ -535,14 +565,14 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
       )}
 
       {/* MAIN VIEW CONTENT */}
-      <div className="flex-1 overflow-y-auto p-6">
+      <div className="p-4 lg:p-6">
         {/* ============================================================ */}
         {/* VIEW 1: DOCUMENTS & CHUNKS TABLE */}
         {/* ============================================================ */}
         {activeView === 'documents' && (
           <div className="space-y-4">
             {/* Filter Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-neutral-900/60 p-3 rounded-xl border border-neutral-800 text-xs">
+            <div className="hub-filters">
               <div className="flex flex-wrap items-center gap-3">
                 {/* Collection Filter */}
                 <div className="flex items-center gap-1.5">
@@ -608,7 +638,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
             </div>
 
             {/* Document Listing Table */}
-            <div className="rounded-xl border border-neutral-800 bg-neutral-900/40 overflow-hidden">
+            <div className="hub-table rounded-xl border border-neutral-800 overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-neutral-900 border-b border-neutral-800 text-neutral-400 font-mono text-[11px] uppercase">
                   <tr>
@@ -625,7 +655,13 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
                   {filteredDocuments.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-12 text-center text-neutral-500 font-mono">
-                        No ingested documents found matching the filter criteria.
+                        {loading ? 'Loading documents...' : documents.length || selectedCollection !== 'all' ? 'No matching documents. Try clearing your filters.' :
+                          <div className="flex flex-col items-center gap-3 font-sans">
+                            <Upload className="text-amber-300" size={28}/>
+                            <strong className="text-base text-white">Add your first document</strong>
+                            <span className="text-sm text-neutral-400">Upload a manual or report to start asking questions with citations.</span>
+                            <button className="text-sm text-amber-300 hover:underline" onClick={() => setShowUploadModal(true)}>Choose a file</button>
+                          </div>}
                       </td>
                     </tr>
                   ) : (
@@ -748,6 +784,42 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
           </div>
         )}
 
+        {activeView === 'documents' && ingestionJobs.some((j) => j.status === 'failed' || j.status === 'queued' || j.status === 'processing') && (
+          <div className="mt-6 rounded-xl border border-neutral-800 bg-neutral-900/40 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-neutral-300">
+                <Clock className="h-3.5 w-3.5 text-amber-400" />
+                Recent Background Ingestion Jobs
+              </h3>
+            </div>
+            <div className="space-y-2">
+              {ingestionJobs
+                .filter((j) => j.status === 'failed' || j.status === 'queued' || j.status === 'processing')
+                .slice(0, 5)
+                .map((job) => (
+                  <div key={job.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-medium text-white">{job.filename}</span>
+                      <span className="ml-2 font-mono text-[11px] text-neutral-400">
+                        {job.status} ({job.progress_pct}%) · {job.stage}
+                      </span>
+                      {job.error_message && <p className="mt-0.5 text-[11px] text-red-300">{job.error_message}</p>}
+                    </div>
+                    {job.status === 'failed' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRetryJob(job.id)}
+                        className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+                      >
+                        Retry ingestion
+                      </button>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
         {/* ============================================================ */}
         {/* VIEW 2: COLLECTIONS DIRECTORY */}
         {/* ============================================================ */}
@@ -828,17 +900,30 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
                         </button>
 
                         {!isDefault && (
-                          <button
-                            onClick={() => {
-                              setCollToDelete(coll)
-                              setDeleteMode('reassign')
-                              setReassignTarget('default')
-                            }}
-                            className="p-1 rounded text-neutral-500 hover:text-red-400 transition-colors"
-                            title="Delete collection"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => {
+                                setCollToEdit(coll)
+                                setEditCollName(coll.name)
+                                setEditCollDesc(coll.description || '')
+                              }}
+                              className="p-1 rounded text-neutral-500 hover:text-cyan-400 transition-colors"
+                              title="Edit collection"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              onClick={() => {
+                                setCollToDelete(coll)
+                                setDeleteMode('reassign')
+                                setReassignTarget('default')
+                              }}
+                              className="p-1 rounded text-neutral-500 hover:text-red-400 transition-colors"
+                              title="Delete collection"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1081,6 +1166,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
                 </div>
               </div>
               <button
+                aria-label="Close chunk inspector"
                 onClick={() => setInspectingDoc(null)}
                 className="p-1 rounded text-neutral-400 hover:text-white hover:bg-neutral-800"
               >
@@ -1277,7 +1363,7 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
             <div className="p-4 border-b border-neutral-800 flex items-center justify-between bg-neutral-950">
               <h3 className="text-sm font-semibold text-white flex items-center gap-2">
                 <Upload className="h-4 w-4 text-emerald-400" />
-                Ingest Document to Knowledge Base
+                Upload document to Knowledge Base
               </h3>
               <button
                 onClick={() => setShowUploadModal(false)}
@@ -1550,6 +1636,64 @@ export const KnowledgeHub: React.FC<KnowledgeHubProps> = ({
                   className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-50"
                 >
                   {collActionLoading ? 'Moving...' : 'Move Document'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* MODAL: EDIT COLLECTION */}
+      {/* ============================================================ */}
+      {collToEdit && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-xl overflow-hidden shadow-2xl">
+            <div className="p-4 border-b border-neutral-800 flex items-center justify-between bg-neutral-950">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Pencil className="h-4 w-4 text-cyan-400" />
+                Edit Collection: {collToEdit.name}
+              </h3>
+              <button onClick={() => setCollToEdit(null)} className="text-neutral-400 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleUpdateCollection} className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block text-neutral-300 font-medium mb-1 font-mono text-[11px]">
+                  Collection Slug
+                </label>
+                <input
+                  type="text"
+                  value={editCollName}
+                  onChange={(e) => setEditCollName(e.target.value)}
+                  required
+                  className="w-full bg-neutral-800 border border-neutral-700 rounded-lg p-2.5 text-white font-mono focus:outline-none focus:border-neutral-500"
+                />
+              </div>
+              <div>
+                <label className="block text-neutral-300 font-medium mb-1">Description</label>
+                <input
+                  type="text"
+                  value={editCollDesc}
+                  onChange={(e) => setEditCollDesc(e.target.value)}
+                  className="w-full bg-neutral-800 border border-neutral-700 rounded-lg p-2.5 text-white focus:outline-none focus:border-neutral-500"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCollToEdit(null)}
+                  className="px-3 py-1.5 rounded-lg bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={collActionLoading || !editCollName.trim()}
+                  className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium disabled:opacity-50"
+                >
+                  {collActionLoading ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>

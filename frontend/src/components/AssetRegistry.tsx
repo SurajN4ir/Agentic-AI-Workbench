@@ -41,6 +41,25 @@ export const AssetRegistry: React.FC<AssetRegistryProps> = ({
   const [pressurePsi, setPressurePsi] = useState('150.0')
   const [linkedDoc, setLinkedDoc] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [riskByAsset, setRiskByAsset] = useState<Record<string, any>>({})
+  const [seeding, setSeeding] = useState(false)
+
+  const handleSeed = async () => {
+    setSeeding(true); setError(null)
+    try {
+      const r = await api.seedDemoAssets()
+      await loadAssets()
+      if (r.created?.length) setShowCreate(false)
+    } catch (e) { setError(e instanceof Error ? e.message : 'Seed failed') } finally { setSeeding(false) }
+  }
+
+  const handleRisk = async (asset: IndustrialAssetItem) => {
+    setError(null)
+    try {
+      const risk = await api.assetRisk(asset.id)
+      setRiskByAsset((p) => ({ ...p, [asset.id]: risk }))
+    } catch (e) { setError(e instanceof Error ? e.message : 'Risk failed') }
+  }
 
   const loadAssets = useCallback(async () => {
     setLoading(true)
@@ -128,6 +147,9 @@ export const AssetRegistry: React.FC<AssetRegistryProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button onClick={() => void handleSeed()} disabled={seeding} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-800/60 bg-amber-950/40 px-3 py-2 text-xs font-medium text-amber-200 hover:bg-amber-900/50 disabled:opacity-50">
+              {seeding ? 'Seeding…' : 'Seed Synthetic Demo Fleet'}
+            </button>
             <button
               onClick={() => void loadAssets()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#202020] px-3 py-2 text-xs text-neutral-200 hover:bg-white/5"
@@ -253,6 +275,19 @@ export const AssetRegistry: React.FC<AssetRegistryProps> = ({
                         Manual: <span className="text-cyan-300">{asset.linked_document}</span>
                       </div>
                     )}
+
+                    {riskByAsset[asset.id] && (
+                      <div className="mt-3 rounded-xl border border-purple-800/50 bg-purple-950/20 p-2.5 text-[11px] text-neutral-300 space-y-1">
+                        <div className="font-semibold text-purple-200">Predictive risk — {riskByAsset[asset.id].readings_count} readings ({riskByAsset[asset.id].data_sources.join(', ')})</div>
+                        <div className="font-mono text-[10px] text-neutral-400">
+                          Temp trend {riskByAsset[asset.id].trends.temperature_c.slope_per_reading ?? '—'}/reading · Vib trend {riskByAsset[asset.id].trends.vibration_mms.slope_per_reading ?? '—'}/reading · Anomalies(z&gt;3): {riskByAsset[asset.id].trends.temperature_c.anomaly_count_z_gt_3 + riskByAsset[asset.id].trends.vibration_mms.anomaly_count_z_gt_3}
+                        </div>
+                        <ul className="list-disc pl-4">
+                          {riskByAsset[asset.id].recommendations_for_human_review.map((r: string, i: number) => <li key={i}>{r}</li>)}
+                        </ul>
+                        <p className="text-[10px] text-neutral-500">{riskByAsset[asset.id].basis}</p>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
@@ -268,6 +303,12 @@ export const AssetRegistry: React.FC<AssetRegistryProps> = ({
                         className="rounded-lg border border-amber-800/60 bg-amber-950/40 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-900/50"
                       >
                         Work Order
+                      </button>
+                      <button
+                        onClick={() => void handleRisk(asset)}
+                        className="rounded-lg border border-purple-800/60 bg-purple-950/40 px-2.5 py-1 text-[11px] font-medium text-purple-300 hover:bg-purple-900/50"
+                      >
+                        Predictive Risk
                       </button>
                     </div>
                     <button

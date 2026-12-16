@@ -87,3 +87,7 @@ class TestMathEvaluation:
         assert res.status == ToolStatus.SUCCESS
         assert res.latex is not None
         assert "\\sqrt{x}" in res.latex
+
+    def test_only_math_nodes_are_accepted(self) -> None:
+        for expression in ("x.real", "unknown(x)", "x[1]", "2**(3**4)", "2**100000"):
+            assert evaluate_math(MathEvalInput(expression=expression)).status == ToolStatus.ERROR

@@ -297,3 +297,5 @@ async def test_scenario_14_failed_model_fallback_execution() -> None:
     result = await graph.reason_node(state)
     assert result.get("status") != "error"
     assert "Fallback text model recovered" in (result.get("final_response") or "")
+    assert result["final_response"].startswith("Image not analyzed")
+    assert result["model_tag"] == "llama3.2:latest"
